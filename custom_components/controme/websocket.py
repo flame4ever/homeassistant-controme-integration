@@ -1,9 +1,9 @@
-"""WebSocket commands of the dashboard panel: its configuration and its only write path.
+"""WebSocket commands of the dashboard panel: its configuration and its write paths.
 
 The panel never calls a service itself. A write is checked here against the allowlist
 of the config entry (empty by default, so everything is read only) and only then runs
-controme.set_temporary_temperature for exactly one entity. This protects the write path
-of the panel only, it is no user permission system.
+one service for exactly one entity: a temporary temperature, its end, or keeping it.
+This protects the write paths of the panel only, it is no user permission system.
 """
 import logging
 from typing import Any
@@ -21,6 +21,7 @@ from .const import (
     ATTR_DURATION,
     CONF_PANEL_WRITE_ENTITIES,
     DOMAIN,
+    SERVICE_RESET_TEMPORARY_TEMPERATURE,
     SERVICE_SET_TEMPORARY_TEMPERATURE,
 )
 from .services import validate_duration, validate_temperature
@@ -61,18 +62,8 @@ def websocket_panel_config(hass: HomeAssistant, connection, msg: dict[str, Any])
     connection.send_result(msg["id"], {"write_entities": sorted(write_entities)})
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "controme/panel/set_temporary_temperature",
-    vol.Required(ATTR_ENTITY_ID): cv.entity_id,
-    vol.Required(ATTR_TEMPERATURE): validate_temperature,
-    vol.Required(ATTR_DURATION): validate_duration,
-})
-@websocket_api.async_response
-async def websocket_panel_set_temporary_temperature(
-    hass: HomeAssistant, connection, msg: dict[str, Any]
-) -> None:
-    """Set a temporary temperature for one allowed room, every refusal sends nothing."""
-    entity_id = msg[ATTR_ENTITY_ID]
+def _check_panel_write(hass: HomeAssistant, entity_id: str) -> None:
+    """Raise unless the panel may write to this room, every refusal sends nothing."""
     registered = er.async_get(hass).async_get(entity_id)
     if registered is None or registered.platform != DOMAIN or registered.domain != CLIMATE_DOMAIN:
         _LOGGER.debug("Panel write refused, not a Controme climate entity: %s", entity_id)
@@ -93,6 +84,21 @@ async def websocket_panel_set_temporary_temperature(
         _LOGGER.debug("Panel write refused, room not available: %s", entity_id)
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key="panel_room_unavailable")
 
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "controme/panel/set_temporary_temperature",
+    vol.Required(ATTR_ENTITY_ID): cv.entity_id,
+    vol.Required(ATTR_TEMPERATURE): validate_temperature,
+    vol.Required(ATTR_DURATION): validate_duration,
+})
+@websocket_api.async_response
+async def websocket_panel_set_temporary_temperature(
+    hass: HomeAssistant, connection, msg: dict[str, Any]
+) -> None:
+    """Set a temporary temperature for one allowed room."""
+    entity_id = msg[ATTR_ENTITY_ID]
+    _check_panel_write(hass, entity_id)
+
     await hass.services.async_call(
         DOMAIN,
         SERVICE_SET_TEMPORARY_TEMPERATURE,
@@ -107,8 +113,57 @@ async def websocket_panel_set_temporary_temperature(
     connection.send_result(msg["id"])
 
 
+@websocket_api.websocket_command({
+    vol.Required("type"): "controme/panel/reset_temporary_temperature",
+    vol.Required(ATTR_ENTITY_ID): cv.entity_id,
+})
+@websocket_api.async_response
+async def websocket_panel_reset_temporary_temperature(
+    hass: HomeAssistant, connection, msg: dict[str, Any]
+) -> None:
+    """End the temporary temperature of one allowed room."""
+    entity_id = msg[ATTR_ENTITY_ID]
+    _check_panel_write(hass, entity_id)
+    await hass.services.async_call(
+        DOMAIN,
+        SERVICE_RESET_TEMPORARY_TEMPERATURE,
+        {ATTR_ENTITY_ID: entity_id},
+        blocking=True,
+        context=connection.context(msg),
+    )
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "controme/panel/keep_temporary_temperature",
+    vol.Required(ATTR_ENTITY_ID): cv.entity_id,
+})
+@websocket_api.async_response
+async def websocket_panel_keep_temporary_temperature(
+    hass: HomeAssistant, connection, msg: dict[str, Any]
+) -> None:
+    """Make the running temporary temperature of one allowed room its permanent target."""
+    entity_id = msg[ATTR_ENTITY_ID]
+    _check_panel_write(hass, entity_id)
+    attributes = hass.states.get(entity_id).attributes
+    temperature = attributes.get(ATTR_TEMPERATURE)
+    if temperature is None or not (attributes.get("raise_until") or attributes.get("temporary_mode")):
+        _LOGGER.debug("Panel write refused, no temporary temperature running: %s", entity_id)
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="panel_no_temporary")
+    await hass.services.async_call(
+        CLIMATE_DOMAIN,
+        "set_temperature",
+        {ATTR_ENTITY_ID: entity_id, ATTR_TEMPERATURE: temperature},
+        blocking=True,
+        context=connection.context(msg),
+    )
+    connection.send_result(msg["id"])
+
+
 @callback
 def async_setup_websocket(hass: HomeAssistant) -> None:
     """Register the WebSocket commands of the panel (once, independent of config entries)."""
     websocket_api.async_register_command(hass, websocket_panel_config)
     websocket_api.async_register_command(hass, websocket_panel_set_temporary_temperature)
+    websocket_api.async_register_command(hass, websocket_panel_reset_temporary_temperature)
+    websocket_api.async_register_command(hass, websocket_panel_keep_temporary_temperature)

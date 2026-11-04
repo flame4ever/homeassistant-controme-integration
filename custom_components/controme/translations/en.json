@@ -207,6 +207,9 @@
         "panel_entry_not_loaded": {
             "message": "The Controme integration of this room is not loaded. Nothing was sent."
         },
+        "panel_no_temporary": {
+            "message": "No temporary temperature is running in this room. Nothing was sent."
+        },
         "panel_room_unavailable": {
             "message": "This room is currently not available. Nothing was sent."
         },

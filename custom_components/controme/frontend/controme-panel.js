@@ -1,8 +1,9 @@
 // Controme dashboard panel: a single file, no dependencies, no external requests.
 // Icon paths are from Material Design Icons (Apache License 2.0).
-// The panel only reads Home Assistant states; its only write path is the WebSocket
-// command controme/panel/set_temporary_temperature, which the integration checks
-// against the allowlist of the config entry.
+// The panel only reads Home Assistant states; it writes only with the WebSocket commands
+// controme/panel/set_temporary_temperature, reset_temporary_temperature and
+// keep_temporary_temperature, which the integration checks against the allowlist of the
+// config entry.
 
 const STORAGE_MODE = "controme-panel-mode";
 const MODE_COMPACT = "compact";
@@ -10,7 +11,8 @@ const MODE_EXPERT = "expert";
 const VIEW_ROOMS = "rooms";
 const VIEW_PRO = "pro";
 const VIEW_TIMELAPSE = "timelapse";
-const ROUTE_SEGMENTS = { [VIEW_ROOMS]: "raeume", [VIEW_PRO]: "pro", [VIEW_TIMELAPSE]: "zeitraffer" };
+const VIEW_ROOM = "room";
+const ROUTE_SEGMENTS = { [VIEW_ROOMS]: "raeume", [VIEW_PRO]: "pro", [VIEW_TIMELAPSE]: "zeitraffer", [VIEW_ROOM]: "raum" };
 const DEFAULT_PREFIX = "/controme-dashboard";
 const CONFIG_PATH = "/config/integrations/integration/controme";
 
@@ -28,6 +30,11 @@ export const PENDING_TIMEOUT_MS = 30000;
 export const SLOT_MS = 5 * 60 * 1000;
 export const SLOTS = 288;
 export const FRAMES = SLOTS + 1;
+// Review of one room: 48 hours of the same statistics
+export const REVIEW_SLOTS = 576;
+// A room without an open valve counts as cooling down if it lost this much in 30 minutes
+export const COOLING_KELVIN = 0.1;
+const COOLING_FRAMES = 6;
 const PLAY_DURATION_MS = 30000;
 const HISTORY_MAX_AGE_MS = 5 * 60 * 1000;
 
@@ -107,6 +114,24 @@ export function afterTemporary(permanent, until, temporaryMode, now) {
   return { temperature: permanent, end };
 }
 
+/**
+ * A running raise of a room: its end, and if that has passed while Controme still reports the
+ * value (the duration is only approximate). Null without a known end and value to return to.
+ */
+export function runningRaise(room, now) {
+  if (room.temporaryMode === false || !isNumber(room.permanentTarget) || typeof room.temporaryUntil !== "string") return null;
+  const end = Date.parse(room.temporaryUntil);
+  if (!Number.isFinite(end) || (end <= now && room.temporaryMode !== true)) return null;
+  return { end, overdue: end <= now };
+}
+
+/** The remaining time as hh:mm:ss. */
+export function formatCountdown(milliseconds) {
+  const seconds = Math.max(0, Math.ceil(milliseconds / 1000));
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${pad(Math.floor(seconds / 3600))}:${pad(Math.floor(seconds / 60) % 60)}:${pad(seconds % 60)}`;
+}
+
 /** The range of the "Kurz wärmer" slider from what a raise starts from, null without a value. */
 export function sliderRange(target, maxTemp = ABSOLUTE_MAX_TEMP) {
   if (!isNumber(target)) return null;
@@ -179,10 +204,12 @@ export const WRITE_IDLE = Object.freeze({ phase: "idle" });
 /**
  * State machine of the write UI of one room. Only the event "confirm" in the phase
  * "confirm" can return something to send. Releasing the slider, the keyboard, timeouts
- * or new states never send anything.
+ * or new states never send anything. "ask" opens the same confirmation for ending or
+ * keeping a running raise, it carries the action and the value this leads to.
  *
- * context: { allowed, available, busy, base, min, max, duration }
- * Returns { state, send }; send is { temperature, duration } or null.
+ * context: { allowed, available, busy, base, min, max, duration, renew }
+ * renew: the value of a running raise may be sent again, with another duration.
+ * Returns { state, send }; send is { temperature, duration }, { action } or null.
  */
 export function writeReducer(state, event, context) {
   const keep = { state, send: null };
@@ -201,17 +228,24 @@ export function writeReducer(state, event, context) {
     }
     case "release":
       if (phase !== "drag") return keep;
-      if (state.value === context.base) return { state: WRITE_IDLE, send: null };
+      if (state.value === context.base && !context.renew) return { state: WRITE_IDLE, send: null };
       return { state: { phase: "confirm", value: state.value }, send: null };
+    case "ask":
+      if (!editable || !context.allowed || !context.available || !isNumber(event.value)) return keep;
+      return { state: { phase: "confirm", value: event.value, action: event.action }, send: null };
     case "cancel":
       return editable ? { state: WRITE_IDLE, send: null } : keep;
     case "confirm": {
       if (phase !== "confirm") return keep;
+      if (state.action) {
+        if (!context.allowed || !context.available || context.busy) return { state: context.busy ? state : WRITE_IDLE, send: null };
+        return { state: { phase: "sending", value: state.value }, send: { action: state.action } };
+      }
       const valid =
         context.allowed &&
         context.available &&
         !context.busy &&
-        state.value !== context.base &&
+        (state.value !== context.base || context.renew) &&
         state.value >= context.min &&
         state.value <= context.max &&
         DURATIONS.includes(context.duration);
@@ -235,20 +269,20 @@ export function writeReducer(state, event, context) {
 }
 
 /** Put statistic rows { start, mean } into the slots of the window, gaps stay null. */
-export function statisticsToSlots(rows, windowStart) {
-  const slots = new Array(FRAMES).fill(null);
+export function statisticsToSlots(rows, windowStart, length = FRAMES) {
+  const slots = new Array(length).fill(null);
   for (const row of Array.isArray(rows) ? rows : []) {
     const start = typeof row.start === "string" ? Date.parse(row.start) : row.start;
     const index = Math.floor((start - windowStart) / SLOT_MS);
-    if (index >= 0 && index < SLOTS && isNumber(row.mean)) slots[index] = row.mean;
+    if (index >= 0 && index < length - 1 && isNumber(row.mean)) slots[index] = row.mean;
   }
   return slots;
 }
 
 /** The mean of the given values per frame, null where none of them has a value. */
-export function meanPerFrame(seriesList) {
-  const result = new Array(FRAMES).fill(null);
-  for (let frame = 0; frame < FRAMES; frame += 1) {
+export function meanPerFrame(seriesList, length = FRAMES) {
+  const result = new Array(length).fill(null);
+  for (let frame = 0; frame < length; frame += 1) {
     let sum = 0;
     let count = 0;
     for (const series of seriesList) {
@@ -285,17 +319,33 @@ export function areaPaths(values) {
   return { fill: fills.join(""), line: lines.join("") };
 }
 
-/** Axis labels of the window: every 6 hours local time, a new day shows its weekday. */
-export function axisTicks(windowStart, formatDay, formatHour) {
+/** What a room does at a moment: an open valve heats, else a falling temperature cools down. */
+export function roomActivity(valves, current, earlier) {
+  const known = valves.filter(isNumber);
+  if (!known.length) return null;
+  if (known.some((value) => value > 0)) return "heating";
+  return isNumber(current) && isNumber(earlier) && earlier - current >= COOLING_KELVIN ? "cooling" : null;
+}
+
+/** The whole degrees around the values of the series, the bar scale without any value. */
+export function chartRange(seriesList) {
+  const values = seriesList.flat().filter(isNumber);
+  if (!values.length) return { min: SCALE_MIN, max: SCALE_MAX };
+  return { min: Math.floor(Math.min(...values) - 0.5), max: Math.ceil(Math.max(...values) + 0.5) };
+}
+
+/** Axis labels of the window in local time, a new day shows its weekday. */
+export function axisTicks(windowStart, formatDay, formatHour, slots = SLOTS, everyHours = 6) {
   const ticks = [];
   const first = new Date(windowStart);
   first.setMinutes(0, 0, 0);
-  for (let hour = 0; hour <= 25; hour += 1) {
+  const hours = Math.ceil((slots * SLOT_MS) / 3600000) + 1;
+  for (let hour = 0; hour <= hours; hour += 1) {
     const time = new Date(first.getTime() + hour * 3600000);
-    if (time.getTime() <= windowStart || time.getTime() >= windowStart + SLOTS * SLOT_MS) continue;
-    if (time.getHours() % 6 !== 0) continue;
+    if (time.getTime() <= windowStart || time.getTime() >= windowStart + slots * SLOT_MS) continue;
+    if (time.getHours() % everyHours !== 0) continue;
     ticks.push({
-      percent: ((time.getTime() - windowStart) / (SLOTS * SLOT_MS)) * 100,
+      percent: ((time.getTime() - windowStart) / (slots * SLOT_MS)) * 100,
       label: time.getHours() === 0 ? formatDay(time) : formatHour(time),
     });
   }
@@ -323,6 +373,9 @@ export function collectRooms(hass) {
     const stateObj = hass.states[entry.entity_id];
     const device = entry.device_id ? hass.devices?.[entry.device_id] : undefined;
     const attributes = stateObj?.attributes ?? {};
+    // What the integration remembers about its own raise, if the firmware reports nothing
+    const raiseUntil = typeof attributes.raise_until === "string" ? attributes.raise_until : null;
+    const raisePrevious = toNumber(attributes.raise_previous_target);
     rooms.set(entry.device_id ?? entry.entity_id, {
       key: entry.entity_id,
       climateId: entry.entity_id,
@@ -331,9 +384,9 @@ export function collectRooms(hass) {
       available: Boolean(stateObj) && !UNUSABLE.has(stateObj.state),
       current: toNumber(attributes.current_temperature),
       target: toNumber(attributes.temperature),
-      temporaryMode: typeof attributes.temporary_mode === "boolean" ? attributes.temporary_mode : null,
-      temporaryUntil: attributes.temporary_until ?? null,
-      permanentTarget: toNumber(attributes.permanent_target_temperature),
+      temporaryMode: typeof attributes.temporary_mode === "boolean" ? attributes.temporary_mode : raiseUntil ? true : null,
+      temporaryUntil: attributes.temporary_until ?? raiseUntil,
+      permanentTarget: toNumber(attributes.permanent_target_temperature) ?? raisePrevious,
       maxTemp: toNumber(attributes.max_temp),
       floorId: attributes.floor_id ?? null,
       floorIndex: toNumber(attributes.floor_index),
@@ -435,6 +488,22 @@ const TEXTS = {
     pendingHint: "Controme meldet den Wert nach einigen Sekunden.",
     writeFailed: "Nicht übernommen",
     maxReached: "Die Höchsttemperatur ist erreicht.",
+    raiseLeft: "noch ca.",
+    raiseOverdue: "Geplantes Ende vorbei, Controme meldet den Wert noch.",
+    raiseRunning: "Kurz wärmer läuft",
+    raiseReset: "Kurz wärmer beenden",
+    raiseEdit: "Dauer ändern",
+    raiseKeep: "Dauerhaft übernehmen",
+    confirmReset: (room, temperature) => `${room} zurück auf ${temperature}?`,
+    confirmKeep: (room, temperature) => `${room} dauerhaft auf ${temperature}?`,
+    reviewTitle: "Rückblick",
+    reviewSubtitle: "Die letzten 48 Stunden dieses Raums",
+    reviewOpen: "Rückblick öffnen",
+    reviewBack: "Räume PRO",
+    roomMissing: "Diesen Raum gibt es nicht mehr.",
+    valve: "Ventil",
+    legendHeating: "Ventil offen",
+    legendCooling: "Kühlt ab",
   },
   en: {
     rooms: "Rooms",
@@ -490,6 +559,22 @@ const TEXTS = {
     pendingHint: "Controme reports the value after a few seconds.",
     writeFailed: "Not applied",
     maxReached: "The maximum temperature is reached.",
+    raiseLeft: "about",
+    raiseOverdue: "The planned end has passed, Controme still reports the value.",
+    raiseRunning: "Briefly warmer is running",
+    raiseReset: "End briefly warmer",
+    raiseEdit: "Change duration",
+    raiseKeep: "Keep permanently",
+    confirmReset: (room, temperature) => `${room} back to ${temperature}?`,
+    confirmKeep: (room, temperature) => `${room} permanently to ${temperature}?`,
+    reviewTitle: "Review",
+    reviewSubtitle: "The last 48 hours of this room",
+    reviewOpen: "Open review",
+    reviewBack: "Rooms PRO",
+    roomMissing: "This room no longer exists.",
+    valve: "Valve",
+    legendHeating: "Valve open",
+    legendCooling: "Cooling down",
   },
 };
 
@@ -503,6 +588,8 @@ const ICON_PATHS = {
   cog: "M12,8A4,4 0 0,1 16,12A4,4 0 0,1 12,16A4,4 0 0,1 8,12A4,4 0 0,1 12,8M12,10A2,2 0 0,0 10,12A2,2 0 0,0 12,14A2,2 0 0,0 14,12A2,2 0 0,0 12,10M10,22C9.75,22 9.54,21.82 9.5,21.58L9.13,18.93C8.5,18.68 7.96,18.34 7.44,17.94L4.95,18.95C4.73,19.03 4.46,18.95 4.34,18.73L2.34,15.27C2.21,15.05 2.27,14.78 2.46,14.63L4.57,12.97L4.5,12L4.57,11L2.46,9.37C2.27,9.22 2.21,8.95 2.34,8.73L4.34,5.27C4.46,5.05 4.73,4.96 4.95,5.05L7.44,6.05C7.96,5.66 8.5,5.32 9.13,5.07L9.5,2.42C9.54,2.18 9.75,2 10,2H14C14.25,2 14.46,2.18 14.5,2.42L14.87,5.07C15.5,5.32 16.04,5.66 16.56,6.05L19.05,5.05C19.27,4.96 19.54,5.05 19.66,5.27L21.66,8.73C21.79,8.95 21.73,9.22 21.54,9.37L19.43,11L19.5,12L19.43,13L21.54,14.63C21.73,14.78 21.79,15.05 21.66,15.27L19.66,18.73C19.54,18.95 19.27,19.04 19.05,18.95L16.56,17.95C16.04,18.34 15.5,18.68 14.87,18.93L14.5,21.58C14.46,21.82 14.25,22 14,22H10M11.25,4L10.88,6.61C9.68,6.86 8.62,7.5 7.85,8.39L5.44,7.35L4.69,8.65L6.8,10.2C6.4,11.37 6.4,12.64 6.8,13.8L4.68,15.36L5.43,16.66L7.86,15.62C8.63,16.5 9.68,17.14 10.87,17.38L11.24,20H12.76L13.13,17.39C14.32,17.14 15.37,16.5 16.14,15.62L18.57,16.66L19.32,15.36L17.2,13.81C17.6,12.64 17.6,11.37 17.2,10.2L19.31,8.65L18.56,7.35L16.15,8.39C15.38,7.5 14.32,6.86 13.12,6.62L12.75,4H11.25Z",
   menu: "M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z",
   lock: "M12,17C10.89,17 10,16.1 10,15C10,13.89 10.89,13 12,13A2,2 0 0,1 14,15A2,2 0 0,1 12,17M18,20V10H6V20H18M18,8A2,2 0 0,1 20,10V20A2,2 0 0,1 18,22H6C4.89,22 4,21.1 4,20V10C4,8.89 4.89,8 6,8H7V6A5,5 0 0,1 12,1A5,5 0 0,1 17,6V8H18M12,3A3,3 0 0,0 9,6V8H15V6A3,3 0 0,0 12,3Z",
+  close: "M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z",
+  pencil: "M20.71,7.04C21.1,6.65 21.1,6 20.71,5.63L18.37,3.29C18,2.9 17.35,2.9 16.96,3.29L15.12,5.12L18.87,8.87M3,17.25V21H6.75L17.81,9.93L14.06,6.18L3,17.25Z",
   play: "M8,5.14V19.14L19,12.14L8,5.14Z",
   pause: "M14,19H18V5H14M6,19H10V5H6V19Z",
   sofa: "M12.5 7C12.5 5.89 13.39 5 14.5 5H18C19.1 5 20 5.9 20 7V9.16C18.84 9.57 18 10.67 18 11.97V14H12.5V7M6 11.96V14H11.5V7C11.5 5.89 10.61 5 9.5 5H6C4.9 5 4 5.9 4 7V9.15C5.16 9.56 6 10.67 6 11.96M20.66 10.03C19.68 10.19 19 11.12 19 12.12V15H5V12C5 10.9 4.11 10 3 10S1 10.9 1 12V17C1 18.1 1.9 19 3 19V21H5V19H19V21H21V19C22.1 19 23 18.1 23 17V12C23 10.79 21.91 9.82 20.66 10.03Z",
@@ -622,6 +709,8 @@ const BASE_CSS = `
   --handle: #ffffff;
   --shadow: rgba(26, 30, 31, 0.14);
   --danger: #b3261e;
+  --tint-heat: #fdecf3;
+  --tint-cool: #e4f5f7;
   color-scheme: light;
 }
 :host([dark]) {
@@ -652,6 +741,8 @@ const BASE_CSS = `
   --handle: #e9edef;
   --shadow: rgba(0, 0, 0, 0.45);
   --danger: #f2877f;
+  --tint-heat: #3a1f2d;
+  --tint-cool: #14343b;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
@@ -1094,6 +1185,57 @@ const PRO_CSS = `
 const TIMELAPSE_CSS = `
 .page-timelapse { max-width: 1416px; margin: 0 auto; padding: 49px 24px 40px; }
 .tl-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
+.raise { margin-top: 18px; text-align: center; }
+.raise-row { display: flex; align-items: center; justify-content: center; gap: 10px; }
+.raise-icon {
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  padding: 11px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--text-2);
+}
+.raise-icon[aria-expanded="true"] { border-color: var(--accent); color: var(--accent-text); }
+.raise-time { min-width: 96px; font-size: 13px; color: var(--text-2); }
+.raise-left { display: block; font-size: 15px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.raise-keep {
+  width: 100%;
+  min-height: 44px;
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+.pro-open { width: 100%; text-align: left; border-radius: 8px; }
+.tl-card-open { display: block; max-width: 100%; text-align: left; }
+.tl-card.is-heating { background: var(--tint-heat); }
+.tl-card.is-cooling { background: var(--tint-cool); }
+.legend-heating, .legend-cooling { width: 14px; height: 10px; border-radius: 3px; border: 1px solid var(--line); }
+.legend-heating { background: var(--tint-heat); }
+.legend-cooling { background: var(--tint-cool); }
+.page-room { max-width: 1248px; margin: 0 auto; padding: 24px 24px 40px; }
+.review-card { margin-top: 16px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.review-read { display: flex; flex-wrap: wrap; gap: 4px 18px; min-height: 20px; font-size: 13px; color: var(--text-2); }
+.review-read b { color: var(--text); font-weight: 600; }
+.review-chart { position: relative; height: 320px; margin: 12px 0 0 30px; cursor: crosshair; touch-action: pan-y; }
+.review-chart svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.review-grid { position: absolute; left: 0; right: 0; height: 1px; background: var(--line-soft); }
+.review-grid span { position: absolute; left: -30px; top: -8px; width: 26px; text-align: right; font-size: 11px; color: var(--text-3); }
+.review-valves { fill: #fad2e5; stroke: none; }
+:host([dark]) .review-valves { fill: #5a2340; }
+.review-line { fill: none; vector-effect: non-scaling-stroke; }
+.review-current { stroke: #009ab1; stroke-width: 2; }
+.review-target { stroke: var(--soll); stroke-width: 1.5; }
+.review-cursor { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--text-2); pointer-events: none; }
+.review-axis { position: relative; height: 18px; margin: 4px 0 0 30px; }
+.review-axis span { position: absolute; transform: translateX(-50%); font-size: 11px; color: var(--text-3); white-space: nowrap; }
+@container (max-width: 639px) {
+  .page-room { padding: 12px 16px 32px; }
+  .review-chart { height: 240px; }
+}
 .tl-title { margin: 0; font-size: 20px; font-weight: 600; line-height: 28px; color: var(--text); }
 .tl-subtitle { margin-top: 6px; font-size: 13px; color: var(--text-2); }
 .tl-link { flex: 0 0 auto; color: var(--accent-text); font-size: 13px; font-weight: 600; }
@@ -1272,6 +1414,12 @@ export class ContromePanel extends Base {
     this._playing = false;
     this._playFrame = null;
     this._scrubPointer = null;
+    this._detail = null;
+    this._review = null;
+    this._reviewToken = 0;
+    this._reviewCursor = null;
+    this._editing = new Set();
+    this._countdown = null;
     this.attachShadow({ mode: "open" });
     const style = document.createElement("style");
     style.textContent = STYLE;
@@ -1287,6 +1435,7 @@ export class ContromePanel extends Base {
     this.shadowRoot.addEventListener("pointermove", (event) => this._onPointerMove(event));
     this.shadowRoot.addEventListener("pointerup", (event) => this._onPointerUp(event));
     this.shadowRoot.addEventListener("pointercancel", (event) => this._onPointerCancel(event));
+    this.shadowRoot.addEventListener("pointerout", (event) => this._onPointerOut(event));
   }
 
   set hass(hass) {
@@ -1313,6 +1462,7 @@ export class ContromePanel extends Base {
 
   set route(route) {
     this._route = route;
+    this._detail = String(route?.path ?? "").replace(/^\/+/, "").split("/")[1] || null;
     const view = this._viewFromRoute(route);
     if (view !== this._view) this._setView(view);
     this._queueRender();
@@ -1345,6 +1495,7 @@ export class ContromePanel extends Base {
     for (const timer of this._pendingTimers.values()) clearTimeout(timer);
     this._pendingTimers.clear();
     this._stopPlayback();
+    this._stopCountdown();
     // A waiting confirmation is forgotten, a pending value is shown again by the state
     this._write.clear();
   }
@@ -1411,12 +1562,25 @@ export class ContromePanel extends Base {
     if (view === VIEW_TIMELAPSE && this._history && Date.now() - this._history.loadedAt > HISTORY_MAX_AGE_MS) {
       this._history = null;
     }
+    this._reviewCursor = null;
+    if (view === VIEW_ROOM && this._review && Date.now() - this._review.loadedAt > HISTORY_MAX_AGE_MS) {
+      this._review = null;
+    }
   }
 
   _navigate(view) {
     const prefix = this._route?.prefix ?? DEFAULT_PREFIX;
     this._navigatePath(`${prefix}/${ROUTE_SEGMENTS[view]}`);
     if (view !== this._view) this._setView(view);
+    this._render();
+  }
+
+  /** The review of a room, its address is the entity ID without the domain. */
+  _openRoom(entityId) {
+    const prefix = this._route?.prefix ?? DEFAULT_PREFIX;
+    this._detail = entityId.replace(/^climate\./, "");
+    this._navigatePath(`${prefix}/${ROUTE_SEGMENTS[VIEW_ROOM]}/${this._detail}`);
+    if (this._view !== VIEW_ROOM) this._setView(VIEW_ROOM);
     this._render();
   }
 
@@ -1483,6 +1647,34 @@ export class ContromePanel extends Base {
     this._syncPending();
     this._template.innerHTML = this._renderApp();
     morph(this._app, this._template.content.firstElementChild);
+    this._syncCountdown();
+  }
+
+  /** The countdown changes only its own text every second, a full render follows at its end. */
+  _syncCountdown() {
+    const running = this.shadowRoot.querySelector(".raise-left");
+    if (running && this._countdown === null) {
+      this._countdown = setInterval(() => this._tickCountdown(), 1000);
+    } else if (!running) {
+      this._stopCountdown();
+    }
+  }
+
+  _tickCountdown() {
+    const now = Date.now();
+    for (const element of this.shadowRoot.querySelectorAll(".raise-left")) {
+      const left = Number(element.dataset.end) - now;
+      if (left <= 0) {
+        this._queueRender();
+        return;
+      }
+      element.textContent = formatCountdown(left);
+    }
+  }
+
+  _stopCountdown() {
+    if (this._countdown !== null) clearInterval(this._countdown);
+    this._countdown = null;
   }
 
   _renderApp() {
@@ -1490,7 +1682,7 @@ export class ContromePanel extends Base {
     const view = this._activeView();
     const views = this._mode === MODE_COMPACT ? [VIEW_ROOMS] : [VIEW_ROOMS, VIEW_PRO, VIEW_TIMELAPSE];
     const navIcons = { [VIEW_ROOMS]: "grid", [VIEW_PRO]: "list", [VIEW_TIMELAPSE]: "history" };
-    const current = (name) => (name === view ? ' aria-current="page"' : "");
+    const current = (name) => (name === view || (view === VIEW_ROOM && name === VIEW_PRO) ? ' aria-current="page"' : "");
     const nav = views
       .map(
         (name) => `<button type="button" class="nav-item" data-action="navigate" data-view="${name}"${current(name)}>
@@ -1542,6 +1734,8 @@ export class ContromePanel extends Base {
         return this._renderPro(floors);
       case VIEW_TIMELAPSE:
         return this._renderTimelapse(floors);
+      case VIEW_ROOM:
+        return this._renderReview(rooms);
       default:
         return `<div class="empty">${escapeHtml(this._texts()[view])} (${floors.length})</div>`;
     }
@@ -1579,8 +1773,19 @@ export class ContromePanel extends Base {
         this._toggleAll(target.dataset.floor);
         break;
       case "duration":
-        this._durations.set(target.dataset.room, Number(target.dataset.minutes));
-        this._render();
+        this._setDuration(target.dataset.room, Number(target.dataset.minutes));
+        break;
+      case "ask-reset":
+        this._askRaise(target.dataset.room, "reset");
+        break;
+      case "ask-keep":
+        this._askRaise(target.dataset.room, "keep");
+        break;
+      case "toggle-edit":
+        this._toggleEdit(target.dataset.room);
+        break;
+      case "open-room":
+        this._openRoom(target.dataset.room);
         break;
       case "write-confirm":
         // Only this click sends something, see writeReducer
@@ -1596,6 +1801,33 @@ export class ContromePanel extends Base {
       default:
         break;
     }
+  }
+
+  /** While a raise runs, another duration opens the confirmation for the same value. */
+  _setDuration(entityId, minutes) {
+    this._durations.set(entityId, minutes);
+    const room = this._roomOf(entityId);
+    if (room && this._editing.has(entityId) && runningRaise(room, Date.now())) {
+      this._dispatchWrite(entityId, { type: "drag", value: room.target });
+      this._dispatchWrite(entityId, { type: "release" });
+    }
+    this._render();
+    this._revealConfirm(entityId);
+  }
+
+  /** Ending or keeping a raise opens the confirmation, only that sends something. */
+  _askRaise(entityId, action) {
+    const room = this._roomOf(entityId);
+    if (!room) return;
+    this._dispatchWrite(entityId, { type: "ask", action, value: action === "reset" ? room.permanentTarget : room.target });
+    this._render();
+    this._revealConfirm(entityId);
+  }
+
+  _toggleEdit(entityId) {
+    if (this._editing.has(entityId)) this._editing.delete(entityId);
+    else this._editing.add(entityId);
+    this._render();
   }
 
   _expandedKey(roomKey) {
@@ -1732,13 +1964,15 @@ export class ContromePanel extends Base {
   _belowSlider(room, range, allowed, state) {
     const texts = this._texts();
     if (!allowed) {
-      return `<div class="card-note"><strong><span class="note-lock">${icon("lock")}</span>${escapeHtml(texts.readOnly)}</strong><span>${escapeHtml(texts.readOnlyHint)}</span></div>`;
+      return `<div class="card-note"><strong><span class="note-lock">${icon("lock")}</span>${escapeHtml(texts.readOnly)}</strong><span>${escapeHtml(texts.readOnlyHint)}</span></div>${this._raiseHtml(room, false)}`;
     }
     if (state.phase === "sending" || state.phase === "pending") {
       return `<div class="card-note note-pending" role="status"><strong>${escapeHtml(texts.pending)}</strong><span>${escapeHtml(texts.pendingHint)}</span></div>`;
     }
+    const running = runningRaise(room, Date.now());
+    const raise = this._raiseHtml(room, true);
     if (range.max <= range.min) {
-      return `<div class="card-note"><span>${escapeHtml(texts.maxReached)}</span></div>`;
+      return `${raise}<div class="card-note"><span>${escapeHtml(texts.maxReached)}</span></div>`;
     }
     const duration = this._durationOf(room.climateId);
     const options = DURATIONS.map(
@@ -1748,19 +1982,50 @@ export class ContromePanel extends Base {
     const error = state.phase === "error"
       ? `<div class="card-note note-error" role="alert"><strong>${escapeHtml(texts.writeFailed)}</strong>${state.message ? `<span>${escapeHtml(state.message)}</span>` : ""}</div>`
       : "";
+    const temperature = isNumber(state.value) ? `${state.value.toFixed(1)} °C` : "";
+    const questionText = state.action === "reset"
+      ? texts.confirmReset(room.name, temperature)
+      : state.action === "keep"
+        ? texts.confirmKeep(room.name, temperature)
+        : texts.confirmQuestion(room.name, temperature, texts.durations[duration]);
     const question = state.phase === "confirm"
       ? `<div class="confirm" role="group">
-          <div class="confirm-text">${escapeHtml(texts.confirmQuestion(room.name, `${state.value.toFixed(1)} °C`, texts.durations[duration]))}</div>
+          <div class="confirm-text">${escapeHtml(questionText)}</div>
           <div class="confirm-actions">
             <button type="button" class="confirm-yes" data-action="write-confirm" data-room="${escapeHtml(room.climateId)}">${escapeHtml(texts.confirm)}</button>
             <button type="button" class="confirm-no" data-action="write-cancel" data-room="${escapeHtml(room.climateId)}">${escapeHtml(texts.cancel)}</button>
           </div>
         </div>`
       : "";
-    return `<div class="duration" role="group" aria-label="${escapeHtml(texts.duration)}">
+    const chips = !running || this._editing.has(room.climateId) || (state.phase === "confirm" && !state.action)
+      ? `<div class="duration" role="group" aria-label="${escapeHtml(texts.duration)}">
       <div class="duration-label">${escapeHtml(texts.duration)}</div>
       <div class="duration-options">${options}</div>
-    </div>${question}${error}`;
+    </div>`
+      : "";
+    return `${raise}${chips}${question}${error}`;
+  }
+
+  /** The running raise of a room; only a released room gets the buttons. */
+  _raiseHtml(room, allowed) {
+    const now = Date.now();
+    const running = runningRaise(room, now);
+    if (!running) return "";
+    const texts = this._texts();
+    const time = running.overdue
+      ? escapeHtml(texts.raiseOverdue)
+      : `${escapeHtml(texts.raiseLeft)}<span class="raise-left" data-end="${running.end}">${formatCountdown(running.end - now)}</span>`;
+    if (!allowed) return `<div class="raise"><div class="raise-time">${time}</div></div>`;
+    const id = escapeHtml(room.climateId);
+    const editing = this._editing.has(room.climateId);
+    return `<div class="raise">
+      <div class="raise-row">
+        <button type="button" class="raise-icon" data-action="ask-reset" data-room="${id}" aria-label="${escapeHtml(texts.raiseReset)}" title="${escapeHtml(texts.raiseReset)}">${icon("close")}</button>
+        <div class="raise-time">${time}</div>
+        <button type="button" class="raise-icon" data-action="toggle-edit" data-room="${id}" aria-expanded="${editing ? "true" : "false"}" aria-label="${escapeHtml(texts.raiseEdit)}" title="${escapeHtml(texts.raiseEdit)}">${icon("pencil")}</button>
+      </div>
+      <button type="button" class="raise-keep" data-action="ask-keep" data-room="${id}">${escapeHtml(texts.raiseKeep)}</button>
+    </div>`;
   }
 
   _durationOf(entityId) {
@@ -1782,6 +2047,7 @@ export class ContromePanel extends Base {
       min: range ? range.min : 0,
       max: range ? range.max : 0,
       duration: this._durationOf(room.climateId),
+      renew: this._editing.has(room.climateId) && Boolean(runningRaise(room, Date.now())),
     };
   }
 
@@ -1805,12 +2071,17 @@ export class ContromePanel extends Base {
     this._busy = true;
     this._render();
     try {
-      await this._hass.callWS({
-        type: "controme/panel/set_temporary_temperature",
-        entity_id: entityId,
-        temperature: result.send.temperature,
-        duration: result.send.duration,
-      });
+      await this._hass.callWS(
+        result.send.action
+          ? { type: `controme/panel/${result.send.action}_temporary_temperature`, entity_id: entityId }
+          : {
+              type: "controme/panel/set_temporary_temperature",
+              entity_id: entityId,
+              temperature: result.send.temperature,
+              duration: result.send.duration,
+            }
+      );
+      this._editing.delete(entityId);
       this._dispatchWrite(entityId, { type: "sent" });
       this._pendingTimers.set(entityId, setTimeout(() => {
         this._pendingTimers.delete(entityId);
@@ -1861,7 +2132,7 @@ export class ContromePanel extends Base {
     return `<div class="page-pro">${sections}</div>`;
   }
 
-  _proCard(room) {
+  _proCard(room, linked = true) {
     const texts = this._texts();
     const hass = this._hass;
     const current = stateNumber(hass, room.sensors.current) ?? (room.available ? room.current : null);
@@ -1870,9 +2141,12 @@ export class ContromePanel extends Base {
     const effective = effectiveTarget(target, offset);
     const deviation = stateNumber(hass, room.sensors.control_deviation);
     const note = room.available ? "" : `<span class="pro-note">${escapeHtml(texts.unavailable)}</span>`;
+    const head = `${roomIconTile(room)}<span class="pro-name">${escapeHtml(room.name)}</span>${note}`;
     return `<article class="pro-card">
       <div>
-        <div class="pro-head">${roomIconTile(room)}<span class="pro-name">${escapeHtml(room.name)}</span>${note}</div>
+        ${linked
+          ? `<button type="button" class="pro-head pro-open" data-action="open-room" data-room="${escapeHtml(room.climateId)}" title="${escapeHtml(texts.reviewOpen)}">${head}</button>`
+          : `<div class="pro-head">${head}</div>`}
         ${this._proBar(current, target, effective)}
         ${room.available ? this._proValves(room) : ""}
         ${this._proReturns(room)}
@@ -1956,6 +2230,120 @@ export class ContromePanel extends Base {
       rows.push(isNumber(current) ? `<span class="pro-actual" title="${escapeHtml(texts.actual + deviationText)}">${current.toFixed(2)}</span>` : "<span></span>");
     }
     return rows.join("");
+  }
+
+  /** One room: its current values as in Rooms PRO and below them the last 48 hours. */
+  _renderReview(rooms) {
+    const texts = this._texts();
+    const back = `<a class="tl-link" href="#" data-action="navigate" data-view="${VIEW_PRO}">‹ ${escapeHtml(texts.reviewBack)}</a>`;
+    const room = rooms.find((candidate) => candidate.climateId === `climate.${this._detail}`);
+    if (!room) return `<div class="page-room">${back}<div class="empty">${escapeHtml(texts.roomMissing)}</div></div>`;
+    if (this._review?.key !== room.key) this._loadReview(room);
+    return `<div class="page-room">
+      <div class="tl-head">
+        <div>
+          <h1 class="tl-title">${escapeHtml(texts.reviewTitle)}</h1>
+          <div class="tl-subtitle">${escapeHtml(texts.reviewSubtitle)}</div>
+        </div>
+        ${back}
+      </div>
+      <div class="pro-list" style="margin-top:16px">${this._proCard(room, false)}</div>
+      ${this._reviewChart(room)}
+    </div>`;
+  }
+
+  async _loadReview(room) {
+    const token = (this._reviewToken += 1);
+    const windowEnd = Date.now();
+    const windowStart = windowEnd - REVIEW_SLOTS * SLOT_MS;
+    const source = this._historySources([room]).get(room.key);
+    const ids = [...new Set([source.current, source.target, ...source.valves].filter(Boolean))];
+    this._review = { key: room.key, state: "loading", loadedAt: windowEnd, windowStart, source, series: new Map() };
+    let state = "ready";
+    const series = new Map();
+    try {
+      const answer = ids.length
+        ? await this._hass.callWS({
+            type: "recorder/statistics_during_period",
+            start_time: new Date(windowStart).toISOString(),
+            end_time: new Date(windowEnd).toISOString(),
+            statistic_ids: ids,
+            period: "5minute",
+            types: ["mean"],
+          })
+        : {};
+      for (const id of ids) series.set(id, statisticsToSlots(answer?.[id], windowStart, REVIEW_SLOTS + 1));
+    } catch (_err) {
+      state = "error";
+    }
+    if (token !== this._reviewToken) return;
+    this._review = { ...this._review, state, series };
+    this._queueRender();
+  }
+
+  _reviewChart(room) {
+    const texts = this._texts();
+    const review = this._review;
+    const length = REVIEW_SLOTS + 1;
+    // The last slot is the live state, the statistics lag 5-10 minutes behind
+    const seriesOf = (id) => {
+      const copy = (review.series.get(id) ?? new Array(length).fill(null)).slice();
+      copy[length - 1] = id ? stateNumber(this._hass, id) : null;
+      return copy;
+    };
+    const current = seriesOf(review.source.current);
+    const target = seriesOf(review.source.target);
+    const valves = meanPerFrame(review.source.valves.map(seriesOf), length);
+    const range = chartRange([current, target]);
+    const toPercent = (value) => (isNumber(value) ? ((value - range.min) / (range.max - range.min)) * 100 : null);
+    const step = Math.max(1, Math.ceil((range.max - range.min) / 4));
+    const grid = [];
+    for (let value = range.min; value <= range.max; value += step) {
+      grid.push(`<div class="review-grid" style="bottom:${toPercent(value).toFixed(3)}%"><span>${value}°</span></div>`);
+    }
+    const language = String(this._hass.language ?? "en");
+    const pad = (value) => String(value).padStart(2, "0");
+    const ticks = axisTicks(
+      review.windowStart,
+      (date) => new Intl.DateTimeFormat(language, { weekday: "short" }).format(date).replace(".", ""),
+      (date) => `${pad(date.getHours())}:00`,
+      REVIEW_SLOTS,
+      12
+    );
+    const slot = this._reviewCursor ?? length - 1;
+    const read = [
+      `<span><b>${escapeHtml(this._frameLabel(review.windowStart + slot * SLOT_MS))}</b></span>`,
+      `<span>${escapeHtml(texts.actual)}: <b>${isNumber(current[slot]) ? `${formatComma(current[slot], 1, language)}°` : "–"}</b></span>`,
+      `<span>${escapeHtml(texts.soll)}: <b>${isNumber(target[slot]) ? `${formatComma(target[slot], 1, language)}°` : "–"}</b></span>`,
+    ];
+    if (review.source.valves.length) {
+      read.push(`<span>${escapeHtml(texts.valve)}: <b>${isNumber(valves[slot]) ? `${formatComma(valves[slot], 0, language)} %` : "–"}</b></span>`);
+    }
+    const messages = [];
+    if (review.state === "error") messages.push(texts.historyMissing);
+    else if (review.state === "loading") messages.push(texts.historyLoading);
+    else if (!review.source.valves.length && room.outputs) messages.push(texts.valvesHint);
+    const lines = (series) => areaPaths(series.map(toPercent)).line;
+    const area = areaPaths(valves).fill;
+    return `<section class="review-card" aria-label="${escapeHtml(texts.reviewTitle)}">
+      <div class="review-read" role="status">${read.join("")}</div>
+      ${messages.map((message) => `<div class="tl-message" role="status">${escapeHtml(message)}</div>`).join("")}
+      <div class="review-chart" data-role="review">
+        ${grid.join("")}
+        <svg viewBox="0 0 ${REVIEW_SLOTS} 100" preserveAspectRatio="none" aria-hidden="true">
+          ${area ? `<path class="review-valves" d="${area}"></path>` : ""}
+          <path class="review-line review-target" d="${lines(target)}"></path>
+          <path class="review-line review-current" d="${lines(current)}"></path>
+        </svg>
+        ${this._reviewCursor === null ? "" : `<div class="review-cursor" style="left:${((slot / REVIEW_SLOTS) * 100).toFixed(3)}%"></div>`}
+      </div>
+      <div class="review-axis">${ticks.map((tick) => `<span style="left:${tick.percent.toFixed(3)}%">${escapeHtml(tick.label)}</span>`).join("")}</div>
+      <div class="tl-legend">
+        <span><i class="legend-actual"></i>${escapeHtml(texts.legendActual)}</span>
+        <span><i class="legend-target"></i>${escapeHtml(texts.legendTarget)}</span>
+        ${review.source.valves.length ? `<span><i class="legend-valve"></i>${escapeHtml(texts.valve)}</span>` : ""}
+      </div>
+    </section>`;
   }
 
   /** The entity IDs of the time-lapse per room: valve series from the output sensors, else the mean. */
@@ -2102,7 +2490,9 @@ export class ContromePanel extends Base {
     else if (history.state === "loading") messages.push(texts.historyLoading);
     else if (!hasValveData && anyOutputs) messages.push(texts.valvesHint);
     const legendValves = hasValveData
-      ? `<span><i class="legend-valve"></i>${escapeHtml(kinds.every((kind) => kind === "output") ? texts.legendValvesOutput : texts.legendValvesRoom)}</span>`
+      ? `<span><i class="legend-valve"></i>${escapeHtml(kinds.every((kind) => kind === "output") ? texts.legendValvesOutput : texts.legendValvesRoom)}</span>
+        <span><i class="legend-heating"></i>${escapeHtml(texts.legendHeating)}</span>
+        <span><i class="legend-cooling"></i>${escapeHtml(texts.legendCooling)}</span>`
       : "";
     const grid = floors
       .map((floor) => `<div class="tl-floor-label">${escapeHtml(floor.name || texts.floorFallback)}</div>
@@ -2169,9 +2559,14 @@ export class ContromePanel extends Base {
         return `<div class="tl-valve" title="${formatComma(value, 0, language)} %"><div class="tl-valve-fill" style="height:${height.toFixed(1)}%"></div></div>`;
       })
       .join("");
-    return `<article class="tl-card">
+    const activity = roomActivity(
+      (source?.valves ?? []).map((id) => this._valueAt(id, frame)),
+      current,
+      frame >= COOLING_FRAMES ? this._valueAt(source?.current, frame - COOLING_FRAMES) : null
+    );
+    return `<article class="tl-card${activity ? ` is-${activity}` : ""}">
       <div class="tl-card-main">
-        <div class="tl-card-name">${escapeHtml(room.name)}</div>
+        <button type="button" class="tl-card-name tl-card-open" data-action="open-room" data-room="${escapeHtml(room.climateId)}" title="${escapeHtml(this._texts().reviewOpen)}">${escapeHtml(room.name)}</button>
         ${bar}
       </div>
       ${valves ? `<div class="tl-valves">${valves}</div>` : ""}
@@ -2254,7 +2649,27 @@ export class ContromePanel extends Base {
     slider.classList.add("is-dragging");
   }
 
+  _reviewAt(event) {
+    const chart = event.target instanceof Element ? event.target.closest('[data-role="review"]') : null;
+    if (!chart) return false;
+    const rect = chart.getBoundingClientRect();
+    if (rect.width <= 0) return true;
+    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+    this._reviewCursor = Math.round(ratio * REVIEW_SLOTS);
+    this._queueRender();
+    return true;
+  }
+
+  _onPointerOut(event) {
+    const leaving = event.target instanceof Element && event.target.closest('[data-role="review"]');
+    const inside = event.relatedTarget instanceof Element && event.relatedTarget.closest('[data-role="review"]');
+    if (!leaving || inside) return;
+    this._reviewCursor = null;
+    this._queueRender();
+  }
+
   _onPointerMove(event) {
+    if (this._reviewAt(event)) return;
     if (this._scrubPointer === event.pointerId) {
       this._scrubTo(event, this.shadowRoot.querySelector('[data-role="scrub"]'));
       return;

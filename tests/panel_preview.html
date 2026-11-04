@@ -20,6 +20,7 @@
 //   view=rooms|pro|timelapse   mode=compact   dark=1   lang=en
 //   allow=all|none             valves=mean|none   history=error   write=error|unauthorized
 //   frame=0..288               extras=0 (leave out the edge-case floor)
+//   view=room&room=<entity ID without climate.>
 //   temporary=1 (firmware that reports a running raise: Wohnzimmer allowed, WC locked,
 //                Gang with temporary_mode false)
 // Calls of the panel are recorded in window.__panelCalls, nothing is sent anywhere.
@@ -214,11 +215,30 @@ const hass = {
           const old = hass.states[message.entity_id];
           hass.states = {
             ...hass.states,
-            [message.entity_id]: { ...old, attributes: { ...old.attributes, temperature: message.temperature } },
+            [message.entity_id]: { ...old, attributes: {
+              ...old.attributes,
+              temperature: message.temperature,
+              raise_until: new Date(Date.now() + message.duration * 60000).toISOString(),
+              raise_previous_target: old.attributes.raise_previous_target ?? old.attributes.temperature,
+            } },
           };
           panel.hass = { ...hass };
         }, 1500);
         return null;
+      case "controme/panel/reset_temporary_temperature":
+      case "controme/panel/keep_temporary_temperature": {
+        const old = hass.states[message.entity_id];
+        const { raise_until: _until, raise_previous_target: previous, ...rest } = old.attributes;
+        hass.states = {
+          ...hass.states,
+          [message.entity_id]: { ...old, attributes: {
+            ...rest,
+            temperature: message.type.includes("reset") ? previous : rest.temperature,
+          } },
+        };
+        panel.hass = { ...hass };
+        return null;
+      }
       case "recorder/statistics_during_period": {
         if (params.get("history") === "error") {
           throw { code: "unknown_command", message: "Unknown command." };
@@ -252,10 +272,10 @@ const hass = {
 };
 
 // The panel navigates with pushState, here this only changes the route of the mock
-const segments = { rooms: "raeume", pro: "pro", timelapse: "zeitraffer" };
+const segments = { rooms: "raeume", pro: "pro", timelapse: "zeitraffer", room: `raum/${params.get("room") ?? ""}` };
 history.pushState = (_state, _title, url) => {
   window.__panelCalls.push({ navigate: url });
-  panel.route = { prefix: "/controme-dashboard", path: `/${String(url).split("/").pop()}` };
+  panel.route = { prefix: "/controme-dashboard", path: String(url).replace("/controme-dashboard", "") };
 };
 if (params.get("mode") === "compact") {
   localStorage.setItem("controme-panel-mode", "compact");

@@ -2,6 +2,7 @@
 import json
 import logging
 import math
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components.climate import (
@@ -19,7 +20,9 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import service
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
 
 from .api import (
@@ -58,6 +61,8 @@ _LOGGER = logging.getLogger(__name__)
 PARALLEL_UPDATES = 1
 # Controme reports a temporary temperature only after some seconds, refresh afterwards
 DELAYED_REFRESH_SECONDS = 10
+# A running raise only counts as ended by another value after Controme had this long to report it
+RAISE_REPORT_SECONDS = 30
 
 # Controme documents "heating", "cooling", "off" and "on"; some firmwares report
 # capitalized strings ("Heating") or integers (0 = off, 1 = cooling, 2 = heating).
@@ -126,7 +131,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ContromeConfigEntry, asy
 
     async_add_entities(climate_devices)
 
-class ContromeClimate(CoordinatorEntity, ClimateEntity):
+class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
     """Representation of a Controme Climate device."""
 
     _attr_has_entity_name = True
@@ -144,6 +149,7 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
     # room or change with every update, keep them out of the recorder database
     _unrecorded_attributes = frozenset({
         "scenes", "floor_id", "floor_index", "room_id", "floor_name", "room_icon", "outputs",
+        "raise_until", "raise_previous_target",
     })
 
     def __init__(self, coordinator, config_entry, room_data, device_info):
@@ -164,6 +170,8 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
         self._synthetic_room = is_synthetic_room(coordinator.data, room_data)
         self._room_present = True
         self._unsub_delayed_refresh = None
+        # The firmware does not report a running raise, so it is remembered here
+        self._raise: dict[str, Any] | None = None
         self._update_from_data(room_data)
 
     def _update_from_data(self, data):
@@ -178,6 +186,14 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
         self._temporary_attributes = self._temporary_attributes_from_data(data)
         self._room_scenes = self._room_scenes_from_coordinator()
         self._panel_attributes = self._panel_attributes_from_data(data)
+        self._sync_raise()
+
+    def _sync_raise(self) -> None:
+        """Forget a raise once Controme reports another value (ended early or changed elsewhere)."""
+        if self._raise is None or self._attr_target_temperature == self._raise["temperature"]:
+            return
+        if dt_util.utcnow() - self._raise["since"] >= timedelta(seconds=RAISE_REPORT_SECONDS):
+            self._raise = None
 
     def _panel_attributes_from_data(self, data) -> dict[str, Any]:
         """Return the room description for the dashboard panel, leaving out what is unknown."""
@@ -255,6 +271,9 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the temporary mode attributes if Controme reports them, the scenes and room data."""
         attributes = {**self._temporary_attributes, **self._panel_attributes}
+        if self._raise is not None:
+            attributes["raise_until"] = self._raise["until"].isoformat()
+            attributes["raise_previous_target"] = self._raise["previous"]
         if self._room_scenes is not None:
             attributes["scenes"] = self._room_scenes
         return attributes
@@ -304,6 +323,7 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
 
         # Set local value immediately for responsive UI
         self._attr_target_temperature = temperature
+        self._raise = None
         self.async_write_ha_state()
 
         # Request a data refresh to update all entities
@@ -318,6 +338,8 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
         """
         self._check_entry_loaded()
         self._check_real_room()
+        # A new raise during a running one still returns to the value before the first one
+        previous = self._raise["previous"] if self._raise else self._attr_target_temperature
         await self._async_write(
             room_write_url(self._base_url, self._house_id, "ziel", self._room_id),
             {
@@ -326,6 +348,14 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
             },
         )
 
+        now = dt_util.utcnow()
+        # Without a duration or a known value there is nothing reliable to show or to return to
+        self._raise = None if duration is None or previous is None else {
+            "temperature": temperature,
+            "previous": previous,
+            "until": now + timedelta(minutes=duration),
+            "since": now,
+        }
         # Show the value right away; Controme reports it only after a few seconds,
         # an immediate refresh would jump back to the old value
         self._attr_target_temperature = temperature
@@ -336,9 +366,9 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
         """End a temporary temperature (service controme.reset_temporary_temperature).
 
         Controme has no reset call; a normal soll write ends the temporary value.
-        The permanent target temperature reported by Controme ("perm_solltemperatur")
-        is sent again, so the permanent value itself does not change. Without it
-        nothing is sent.
+        The permanent target temperature reported by Controme ("perm_solltemperatur"),
+        or else the value before a raise of this integration, is sent again, so the
+        permanent value itself does not change. Without one of them nothing is sent.
         """
         self._check_entry_loaded()
         self._check_real_room()
@@ -347,6 +377,8 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
             _LOGGER.debug("Room %s has no temporary temperature, nothing to reset", self._room_id)
             return
         permanent = to_float(room.get("perm_solltemperatur"))
+        if permanent is None and self._raise is not None:
+            permanent = self._raise["previous"]
         if permanent is None or not math.isfinite(permanent):
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
@@ -360,6 +392,7 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
         )
         # Controme reports the end of the temporary value only after some seconds
         self._attr_target_temperature = permanent
+        self._raise = None
         self.async_write_ha_state()
         self._schedule_delayed_refresh()
 
@@ -456,3 +489,21 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
         """Register the cancellation of a pending delayed refresh for removal/unload."""
         await super().async_added_to_hass()
         self.async_on_remove(self._cancel_delayed_refresh)
+        await self._async_restore_raise()
+
+    async def _async_restore_raise(self) -> None:
+        """Remember a raise across a restart as long as Controme still reports its value."""
+        last_state = await self.async_get_last_state()
+        if last_state is None:
+            return
+        attributes = last_state.attributes
+        temperature = to_float(attributes.get(ATTR_TEMPERATURE))
+        previous = to_float(attributes.get("raise_previous_target"))
+        try:
+            until = datetime.fromisoformat(attributes.get("raise_until"))
+        except (TypeError, ValueError):
+            return
+        if temperature is None or previous is None or temperature != self._attr_target_temperature:
+            return
+        self._raise = {"temperature": temperature, "previous": previous, "until": until, "since": until}
+        self.async_write_ha_state()

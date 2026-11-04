@@ -181,6 +181,15 @@ def websocket_command(schema):
     return decorator
 
 
+class RestoreEntity:
+    """Like RestoreEntity: tests set the state before the last restart."""
+
+    last_state = None
+
+    async def async_get_last_state(self):
+        return self.last_state
+
+
 class CoordinatorEntity:
     def __init__(self, coordinator, context=None):
         self.coordinator = coordinator
@@ -291,6 +300,7 @@ _MODULES = [
     "homeassistant.helpers.device_registry", "homeassistant.helpers.selector",
     "homeassistant.helpers.config_validation", "homeassistant.helpers.entity",
     "homeassistant.helpers.event", "homeassistant.helpers.service",
+    "homeassistant.helpers.restore_state",
     "homeassistant.helpers.entity_registry", "homeassistant.components.websocket_api",
     "homeassistant.components.frontend", "homeassistant.components.panel_custom",
     "homeassistant.components.http",
@@ -320,6 +330,7 @@ def install(time_zone):
     modules["homeassistant.helpers.event"].async_call_later = async_call_later
     modules["homeassistant.components.climate"].DOMAIN = "climate"
     modules["homeassistant.helpers.update_coordinator"].CoordinatorEntity = CoordinatorEntity
+    modules["homeassistant.helpers.restore_state"].RestoreEntity = RestoreEntity
     modules["homeassistant.helpers.device_registry"].DeviceInfo = dict
     modules["homeassistant.helpers.aiohttp_client"].async_get_clientsession = lambda hass: SESSION
     modules["homeassistant.helpers.config_validation"].config_entry_only_config_schema = lambda d: None

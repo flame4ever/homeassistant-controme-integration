@@ -207,6 +207,9 @@
         "panel_entry_not_loaded": {
             "message": "Die Controme-Integration dieses Raums ist nicht geladen. Es wurde nichts gesendet."
         },
+        "panel_no_temporary": {
+            "message": "In diesem Raum läuft keine vorübergehende Temperatur. Es wurde nichts gesendet."
+        },
         "panel_room_unavailable": {
             "message": "Dieser Raum ist gerade nicht verfügbar. Es wurde nichts gesendet."
         },

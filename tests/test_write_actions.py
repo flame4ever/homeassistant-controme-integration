@@ -5,7 +5,7 @@ Run with: python tests/test_write_actions.py
 import asyncio
 import json
 import logging
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 import unittest
@@ -752,6 +752,8 @@ def test_reset_registered():
 # S7-03: allowlist and write command of the panel
 LOADED = sys.modules["homeassistant.config_entries"].ConfigEntryState.LOADED
 SET_COMMAND = "controme/panel/set_temporary_temperature"
+RESET_COMMAND = "controme/panel/reset_temporary_temperature"
+KEEP_COMMAND = "controme/panel/keep_temporary_temperature"
 ROOM = "climate.controme_testraum"
 OTHER_ROOM = "climate.controme_wohnbereich"
 FOREIGN = "climate.other_integration"
@@ -779,9 +781,10 @@ class RegistryEntry:
 class PanelHass:
     """The registry, config entries and a mock of hass.services counting the calls."""
 
-    def __init__(self, write_entities=(), state=LOADED, room_state="heat"):
+    def __init__(self, write_entities=(), state=LOADED, room_state="heat", attributes=None):
         self.calls = []
-        states = {} if room_state is None else {ROOM: type("State", (), {"state": room_state})()}
+        states = {} if room_state is None else {
+            ROOM: type("State", (), {"state": room_state, "attributes": attributes or {}})()}
         self.states = type("States", (), {"get": lambda _self, entity_id: states.get(entity_id)})()
         self.entry = type("Entry", (), {
             "entry_id": "entry1", "state": state,
@@ -909,7 +912,7 @@ def test_panel_commands_registered_in_async_setup():
     module.registered.clear()
     asyncio.run(integration.async_setup(None, {}))
     assert [func.ws_schema["type"] for func in module.registered] == [
-        "controme/panel/config", SET_COMMAND]
+        "controme/panel/config", SET_COMMAND, RESET_COMMAND, KEEP_COMMAND]
 
 
 def test_panel_write_registry_id_and_legacy_entity_id():
@@ -994,6 +997,134 @@ def test_options_flow_form_offers_only_this_entry_and_filters_default():
     assert captured["domain"] == "climate" and captured["multiple"] is True
     key = next(key for key in form["data_schema"] if key == "panel_write_entities")
     assert key.default == [ROOM, OTHER_ROOM]
+
+
+def panel_action(hass, handler, command):
+    """Run a reset or keep command like HA does."""
+    install_registry(hass)
+    msg = ha_stubs.validate_schema(handler.ws_schema, {"type": command, "entity_id": ROOM})
+    msg["id"] = 8
+    connection = PanelConnection()
+    asyncio.run(handler(hass, connection, msg))
+    return connection
+
+
+def test_panel_reset_allowed_room_one_call():
+    hass = PanelHass([ROOM])
+    connection = panel_action(hass, websocket.websocket_panel_reset_temporary_temperature, RESET_COMMAND)
+    assert hass.calls == [("controme", "reset_temporary_temperature", {"entity_id": ROOM}, True, {"context_of": 8})]
+    assert connection.results == [(8, None)]
+
+
+def test_panel_keep_sends_the_running_value():
+    hass = PanelHass([ROOM], attributes={"temperature": 21.5, "raise_until": "2026-11-04T12:00:00+00:00"})
+    connection = panel_action(hass, websocket.websocket_panel_keep_temporary_temperature, KEEP_COMMAND)
+    assert hass.calls == [("climate", "set_temperature", {"entity_id": ROOM, "temperature": 21.5}, True, {"context_of": 8})]
+    assert connection.results == [(8, None)]
+
+
+def test_panel_keep_and_reset_refused_without_a_call():
+    handlers = [(websocket.websocket_panel_reset_temporary_temperature, RESET_COMMAND),
+                (websocket.websocket_panel_keep_temporary_temperature, KEEP_COMMAND)]
+    for handler, command in handlers:
+        for hass in (PanelHass([]), PanelHass([ROOM], room_state="unavailable"), PanelHass([ROOM], state="NOT_LOADED")):
+            try:
+                panel_action(hass, handler, command)
+                raise AssertionError("no refusal")
+            except ha_stubs.ServiceValidationError:
+                pass
+            assert hass.calls == []
+    # Keeping needs a running temporary value
+    hass = PanelHass([ROOM], attributes={"temperature": 21.0})
+    try:
+        panel_action(hass, websocket.websocket_panel_keep_temporary_temperature, KEEP_COMMAND)
+        raise AssertionError("no refusal")
+    except ha_stubs.ServiceValidationError as err:
+        assert err.translation_key == "panel_no_temporary"
+    assert hass.calls == []
+
+
+def raised_climate(minutes=30, target=21.5):
+    """Return a climate entity with a raise from 21.0 to the given value."""
+    entity, coordinator = make_climate()
+    reset()
+    asyncio.run(entity.async_set_temporary_temperature(target, minutes))
+    return entity, coordinator
+
+
+def test_raise_remembered_with_end_and_previous_value():
+    entity, _coordinator = raised_climate()
+    attributes = entity.extra_state_attributes
+    until = datetime.fromisoformat(attributes["raise_until"])
+    assert attributes["raise_previous_target"] == 21.0
+    assert timedelta(minutes=29) < until - datetime.now(timezone.utc) <= timedelta(minutes=30)
+    # Unrecorded like the other attributes for the panel
+    assert {"raise_until", "raise_previous_target"} <= climate.ContromeClimate._unrecorded_attributes
+
+
+def test_raise_during_a_raise_keeps_the_first_previous_value():
+    entity, _coordinator = raised_climate()
+    asyncio.run(entity.async_set_temporary_temperature(22.5, 60))
+    assert entity.extra_state_attributes["raise_previous_target"] == 21.0
+
+
+def test_raise_without_duration_is_not_remembered():
+    entity, _coordinator = raised_climate()
+    asyncio.run(entity.async_set_temporary_temperature(22.0))
+    assert "raise_until" not in entity.extra_state_attributes
+
+
+def test_raise_forgotten_when_controme_reports_another_value():
+    entity, _coordinator = raised_climate()
+    room = {"temperatur": 21.7, "solltemperatur": 21.0, "betriebsart": "Heating"}
+    # Controme may still report the old value right after the write
+    entity._update_from_data(room)
+    assert "raise_until" in entity.extra_state_attributes
+    entity._raise["since"] -= timedelta(seconds=climate.RAISE_REPORT_SECONDS)
+    entity._update_from_data({**room, "solltemperatur": 21.5})
+    assert "raise_until" in entity.extra_state_attributes
+    entity._update_from_data(room)
+    assert "raise_until" not in entity.extra_state_attributes
+
+
+def test_raise_stays_after_its_end_while_controme_reports_the_value():
+    entity, _coordinator = raised_climate()
+    entity._raise["since"] -= timedelta(hours=1)
+    entity._raise["until"] -= timedelta(hours=1)
+    entity._update_from_data({"temperatur": 21.7, "solltemperatur": 21.5, "betriebsart": "Heating"})
+    assert "raise_until" in entity.extra_state_attributes
+
+
+def test_set_temperature_ends_a_remembered_raise():
+    entity, _coordinator = raised_climate()
+    asyncio.run(entity.async_set_temperature(temperature=21.5))
+    assert "raise_until" not in entity.extra_state_attributes
+
+
+def test_reset_sends_the_previous_value_of_a_raise():
+    entity, _coordinator = raised_climate()
+    SESSION.posts.clear()
+    asyncio.run(entity.async_reset_temporary_temperature())
+    assert len(SESSION.posts) == 1
+    assert SESSION.posts[0]["data"] == {"soll": "21.0", "user": USER, "password": PASSWORD}
+    assert "/soll/13/" in SESSION.posts[0]["url"]
+    assert entity._attr_target_temperature == 21.0
+    assert "raise_until" not in entity.extra_state_attributes
+
+
+def restored_climate(attributes, target=21.5):
+    entity, _coordinator = make_climate({"id": 13, "name": "Testraum", "temperatur": 21.7, "solltemperatur": target})
+    entity.last_state = type("State", (), {"attributes": attributes})()
+    asyncio.run(entity._async_restore_raise())
+    return entity
+
+
+def test_raise_restored_after_a_restart_only_while_reported():
+    saved = {"temperature": 21.5, "raise_previous_target": 21.0, "raise_until": "2026-11-04T12:00:00+00:00"}
+    assert restored_climate(saved).extra_state_attributes["raise_previous_target"] == 21.0
+    assert "raise_until" not in restored_climate(saved, target=21.0).extra_state_attributes
+    assert "raise_until" not in restored_climate({"temperature": 21.5}).extra_state_attributes
+    assert "raise_until" not in restored_climate({**saved, "raise_until": "nonsense"}).extra_state_attributes
 
 
 def run(namespace):

@@ -5,6 +5,13 @@ import { test } from "node:test";
 
 import {
   DEFAULT_DURATION,
+  REVIEW_SLOTS,
+  SCALE_MIN,
+  SCALE_MAX,
+  chartRange,
+  formatCountdown,
+  roomActivity,
+  runningRaise,
   FRAMES,
   SLOTS,
   SLOT_MS,
@@ -181,9 +188,10 @@ test("temporary state: rooms read the attributes, none of them changes nothing",
   assert.deepEqual([running.temporaryMode, running.temporaryUntil, running.permanentTarget], [true, "2026-10-15T15:30:00+00:00", 21]);
 });
 
-test("no reset button, one write path; no decorative sidebar chevrons", () => {
+test("the write commands of the panel; no decorative sidebar chevrons", () => {
   const source = readFileSync(SOURCE_URL, "utf8");
-  assert.ok(!source.includes("reset_temporary_temperature"));
+  assert.ok(source.includes("controme/panel/${result.send.action}_temporary_temperature"));
+  assert.ok(!source.includes("callService"));
   assert.ok(!source.includes("nav-chevron"));
   assert.ok(source.includes(".confirm-actions .confirm-no::after { inset: -5px 0; }"));
   assert.ok(source.includes('closest(".confirm").scrollIntoView({ block: "nearest" })'));
@@ -480,4 +488,98 @@ test("static check of the preview: nothing can leave the page", () => {
   const source = readFileSync(PREVIEW_URL, "utf8");
   assert.ok(!/https?:\/\//.test(source), "no external URLs");
   assert.ok(source.includes("connect-src 'none'"));
+});
+
+test("a running raise: end, overdue and nothing without a value to return to", () => {
+  const now = Date.parse("2026-11-04T12:00:00Z");
+  const room = { temporaryMode: true, permanentTarget: 21, temporaryUntil: "2026-11-04T12:30:00Z" };
+  assert.deepEqual(runningRaise(room, now), { end: now + 1800000, overdue: false });
+  assert.deepEqual(runningRaise({ ...room, temporaryUntil: "2026-11-04T11:00:00Z" }, now), { end: now - 3600000, overdue: true });
+  // A firmware that reports no mode: an end in the past is no running raise
+  assert.equal(runningRaise({ ...room, temporaryMode: null, temporaryUntil: "2026-11-04T11:00:00Z" }, now), null);
+  assert.equal(runningRaise({ ...room, temporaryMode: false }, now), null);
+  assert.equal(runningRaise({ ...room, permanentTarget: null }, now), null);
+  assert.equal(runningRaise({ ...room, temporaryUntil: null }, now), null);
+  assert.equal(runningRaise({ ...room, temporaryUntil: "nonsense" }, now), null);
+});
+
+test("the countdown as hh:mm:ss, never negative", () => {
+  assert.equal(formatCountdown(10799001), "03:00:00");
+  assert.equal(formatCountdown(61000), "00:01:01");
+  assert.equal(formatCountdown(-5000), "00:00:00");
+});
+
+test("collectRooms takes the raise of the integration, the firmware values come first", () => {
+  const hass = (attributes) => ({
+    entities: { "climate.a": { entity_id: "climate.a", platform: "controme", device_id: "d" } },
+    devices: {},
+    states: { "climate.a": { state: "heat", attributes } },
+  });
+  const [own] = collectRooms(hass({ raise_until: "2026-11-04T12:30:00+00:00", raise_previous_target: 21 }));
+  assert.deepEqual([own.temporaryMode, own.temporaryUntil, own.permanentTarget], [true, "2026-11-04T12:30:00+00:00", 21]);
+  const [firmware] = collectRooms(hass({
+    temporary_mode: false, temporary_until: "x", permanent_target_temperature: 20,
+    raise_until: "y", raise_previous_target: 21,
+  }));
+  assert.deepEqual([firmware.temporaryMode, firmware.temporaryUntil, firmware.permanentTarget], [false, "x", 20]);
+});
+
+const RAISE_CONTEXT = { allowed: true, available: true, busy: false, base: 21.5, min: 21, max: 26, duration: 30, renew: false };
+
+test("ending or keeping a raise sends only after the confirmation", () => {
+  const ask = writeReducer(WRITE_IDLE, { type: "ask", action: "reset", value: 21 }, RAISE_CONTEXT);
+  assert.equal(ask.send, null);
+  assert.deepEqual(ask.state, { phase: "confirm", value: 21, action: "reset" });
+  const confirm = writeReducer(ask.state, { type: "confirm" }, RAISE_CONTEXT);
+  assert.deepEqual(confirm.send, { action: "reset" });
+  assert.equal(writeReducer(ask.state, { type: "cancel" }, RAISE_CONTEXT).send, null);
+  // Moving the slider afterwards is a normal raise again
+  assert.equal(writeReducer(ask.state, { type: "drag", value: 22 }, RAISE_CONTEXT).state.action, undefined);
+});
+
+test("ending or keeping a raise is refused for locked rooms, without a value and while busy", () => {
+  const asked = { phase: "confirm", value: 21, action: "keep" };
+  assert.deepEqual(writeReducer(WRITE_IDLE, { type: "ask", action: "keep", value: 21 }, { ...RAISE_CONTEXT, allowed: false }).state, WRITE_IDLE);
+  assert.deepEqual(writeReducer(WRITE_IDLE, { type: "ask", action: "reset", value: null }, RAISE_CONTEXT).state, WRITE_IDLE);
+  assert.equal(writeReducer(asked, { type: "confirm" }, { ...RAISE_CONTEXT, allowed: false }).send, null);
+  assert.equal(writeReducer(asked, { type: "confirm" }, { ...RAISE_CONTEXT, busy: true }).send, null);
+  assert.deepEqual(writeReducer(asked, { type: "confirm" }, { ...RAISE_CONTEXT, busy: true }).state, asked);
+});
+
+test("the value of a running raise is sent again only with another duration chosen", () => {
+  const same = { phase: "drag", value: 21.5 };
+  assert.deepEqual(writeReducer(same, { type: "release" }, RAISE_CONTEXT).state, WRITE_IDLE);
+  const renew = { ...RAISE_CONTEXT, renew: true, duration: 60 };
+  const opened = writeReducer(same, { type: "release" }, renew);
+  assert.equal(opened.state.phase, "confirm");
+  assert.deepEqual(writeReducer(opened.state, { type: "confirm" }, renew).send, { temperature: 21.5, duration: 60 });
+});
+
+test("what a room does: an open valve heats, a falling temperature cools down", () => {
+  assert.equal(roomActivity([0, 40], 21, 21), "heating");
+  assert.equal(roomActivity([0, 0], 20.875, 21), "cooling");
+  // One step of the sensor is no trend
+  assert.equal(roomActivity([0, 0], 20.9375, 21), null);
+  assert.equal(roomActivity([0], 21, 21), null);
+  assert.equal(roomActivity([0], 21.1, 21), null);
+  // Nothing is claimed without valve data
+  assert.equal(roomActivity([], 20, 21), null);
+  assert.equal(roomActivity([null], 20, 21), null);
+  assert.equal(roomActivity([0], null, 21), null);
+});
+
+test("the range of the review chart in whole degrees", () => {
+  assert.deepEqual(chartRange([[21.2, null, 22.4], [21]]), { min: 20, max: 23 });
+  assert.deepEqual(chartRange([[null], []]), { min: SCALE_MIN, max: SCALE_MAX });
+});
+
+test("the review uses 48 hours of slots and axis labels every 12 hours", () => {
+  const start = new Date(2026, 10, 2, 16, 30).getTime();
+  const slots = statisticsToSlots([{ start: start + 575 * SLOT_MS, mean: 21 }, { start: start + 576 * SLOT_MS, mean: 22 }], start, REVIEW_SLOTS + 1);
+  assert.equal(slots.length, REVIEW_SLOTS + 1);
+  assert.equal(slots[575], 21);
+  assert.equal(slots[576], null);
+  assert.equal(meanPerFrame([slots], REVIEW_SLOTS + 1).length, REVIEW_SLOTS + 1);
+  const ticks = axisTicks(start, () => "D", (date) => String(date.getHours()), REVIEW_SLOTS, 12);
+  assert.deepEqual(ticks.map((tick) => tick.label), ["D", "12", "D", "12"]);
 });
