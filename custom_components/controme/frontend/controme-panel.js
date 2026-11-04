@@ -2221,6 +2221,7 @@ export class ContromePanel extends Base {
       event.preventDefault();
       this._dispatchWrite(entityId, { type: "release" });
       this._render();
+      this._revealConfirm(entityId);
     }
   }
 
@@ -2291,6 +2292,13 @@ export class ContromePanel extends Base {
     // Releasing only opens the confirmation, and a click without movement not even that
     if (moved) this._dispatchWrite(entityId, { type: "release" });
     this._render();
+    if (moved) this._revealConfirm(entityId);
+  }
+
+  /** On a phone the buttons of the confirmation can open below the visible area. */
+  _revealConfirm(entityId) {
+    const button = [...this.shadowRoot.querySelectorAll(".confirm-yes")].find((item) => item.dataset.room === entityId);
+    button?.closest(".confirm").scrollIntoView({ block: "nearest" });
   }
 
   _onPointerCancel(event) {

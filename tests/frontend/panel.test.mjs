@@ -186,6 +186,7 @@ test("no reset button, one write path; no decorative sidebar chevrons", () => {
   assert.ok(!source.includes("reset_temporary_temperature"));
   assert.ok(!source.includes("nav-chevron"));
   assert.ok(source.includes(".confirm-actions .confirm-no::after { inset: -5px 0; }"));
+  assert.ok(source.includes('closest(".confirm").scrollIntoView({ block: "nearest" })'));
   const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
   assert.ok(readme.includes("or outputs are added later"));
 });
