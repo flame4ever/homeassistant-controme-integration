@@ -256,6 +256,15 @@ const TEXTS = {
     viewMode: "Ansicht",
     loading: "Daten werden geladen …",
     noRooms: "Keine Controme-Räume gefunden.",
+    current: "Aktuell",
+    target: "Ziel",
+    expand: "Karte aufklappen",
+    collapse: "Karte einklappen",
+    expandAll: "Alle Karten auf- oder zuklappen",
+    toggleFloor: "Etage ein- oder ausblenden",
+    unavailable: "Nicht verfügbar",
+    unavailableHint: "Controme meldet für diesen Raum gerade keine Daten.",
+    floorFallback: "Räume",
   },
   en: {
     rooms: "Rooms",
@@ -268,6 +277,15 @@ const TEXTS = {
     viewMode: "View",
     loading: "Loading data …",
     noRooms: "No Controme rooms found.",
+    current: "Current",
+    target: "Target",
+    expand: "Expand card",
+    collapse: "Collapse card",
+    expandAll: "Expand or collapse all cards",
+    toggleFloor: "Show or hide floor",
+    unavailable: "Unavailable",
+    unavailableHint: "Controme currently reports no data for this room.",
+    floorFallback: "Rooms",
   },
 };
 
@@ -294,6 +312,38 @@ const ICON_PATHS = {
   dots: "M16,12A2,2 0 0,1 18,10A2,2 0 0,1 20,12A2,2 0 0,1 18,14A2,2 0 0,1 16,12M10,12A2,2 0 0,1 12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14A2,2 0 0,1 10,12M4,12A2,2 0 0,1 6,10A2,2 0 0,1 8,12A2,2 0 0,1 6,14A2,2 0 0,1 4,12Z",
   homeThermometer: "M19 8C20.11 8 21 8.9 21 10V16.76C21.61 17.31 22 18.11 22 19C22 20.66 20.66 22 19 22C17.34 22 16 20.66 16 19C16 18.11 16.39 17.31 17 16.76V10C17 8.9 17.9 8 19 8M19 9C18.45 9 18 9.45 18 10V11H20V10C20 9.45 19.55 9 19 9M5 20V12H2L12 3L16.4 6.96C15.54 7.69 15 8.78 15 10V16C14.37 16.83 14 17.87 14 19L14.1 20H5Z",
 };
+
+// Icon names of the Controme room list, unknown names get the default icon
+export const ROOM_ICONS = {
+  sofa: "sofa",
+  bett: "bed",
+  dusche: "shower",
+  toilette: "toilet",
+  stufen: "stairs",
+  desk: "desk",
+  schuhe: "shoe",
+  spiel: "brick",
+  punkte: "dots",
+};
+const ROOM_ICON_COLORS = {
+  sofa: "#c8102e",
+  bed: "#8fcbd6",
+  shower: "#2f9bd6",
+  toilet: "#8a82c9",
+  stairs: "#7d8285",
+  desk: "#e0a12b",
+  shoe: "#9a6fd0",
+  brick: "#f0a92e",
+  dots: "#8a8e91",
+  homeThermometer: "#009aaf",
+};
+
+const roomIconTile = (room) => {
+  const name = ROOM_ICONS[room.icon] ?? "homeThermometer";
+  return `<span class="tile" style="color:${ROOM_ICON_COLORS[name]}">${icon(name)}</span>`;
+};
+
+const degrees = (value, digits = 1) => (isNumber(value) ? `${value.toFixed(digits)}°` : "");
 
 const icon = (name) =>
   `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${ICON_PATHS[name]}"></path></svg>`;
@@ -562,9 +612,112 @@ a { color: inherit; text-decoration: none; }
 .tab[aria-current="page"] { color: var(--accent-text); border-bottom-color: var(--nav-marker); }
 `;
 
+const ROOMS_CSS = `
+.page-rooms { max-width: 1504px; margin: 0 auto; padding: 17px 24px 40px; }
+.floor + .floor { margin-top: 39px; }
+.floor-head {
+  display: flex;
+  align-items: center;
+  height: 44px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
+}
+.floor-title {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 32px;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--nav);
+}
+.floor-title svg { width: 16px; height: 16px; color: var(--text-3); transition: transform 0.15s; }
+.floor-title[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.floor-action { width: 32px; height: 32px; padding: 7px; color: var(--text-2); border-radius: 6px; }
+.floor-action:hover { background: var(--toggle-bg); }
+.room-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 25px 24px;
+  margin-top: 27px;
+}
+.room-card {
+  position: relative;
+  min-height: 226px;
+  padding: 24px;
+  border: 1px solid var(--frame, var(--line));
+  border-radius: 14px;
+  background: var(--surface);
+  transition: box-shadow 0.15s;
+}
+.room-card:hover { box-shadow: 0 6px 16px var(--shadow); }
+:host([dark]) .room-card { border-color: color-mix(in srgb, var(--frame, var(--line)) 75%, white); }
+.room-card.is-expanded { min-height: 356px; }
+.room-card.is-unavailable { border-style: dashed; }
+.card-head { display: flex; align-items: center; min-height: 50px; padding-right: 32px; }
+.tile {
+  flex: 0 0 50px;
+  width: 50px;
+  height: 50px;
+  padding: 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+.card-name {
+  min-width: 0;
+  padding-left: 12px;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--nav);
+  overflow-wrap: anywhere;
+}
+.card-toggle {
+  position: absolute;
+  top: 18px;
+  right: 14px;
+  width: 44px;
+  height: 44px;
+  padding: 10px;
+  color: var(--text-3);
+  border-radius: 8px;
+}
+.values {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  min-height: 92px;
+  margin-top: 18px;
+  padding: 15px 17px 13px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--bg);
+}
+.value-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+.value-target { text-align: right; }
+.value-big { display: block; margin-top: 3px; font-size: 36px; font-weight: 400; line-height: 42px; color: var(--text); }
+.value-small { display: block; margin-top: 3px; font-size: 24px; font-weight: 400; line-height: 42px; color: var(--text); }
+.card-note { margin-top: 44px; text-align: center; color: var(--text-2); }
+.card-note strong { display: block; color: var(--text); font-size: 14px; font-weight: 600; line-height: 18px; }
+.card-note span { display: block; margin-top: 9px; font-size: 14px; line-height: 18px; }
+@container (max-width: 1239px) { .room-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (max-width: 639px) {
+  .room-grid { grid-template-columns: minmax(0, 1fr); }
+  .page-rooms { padding: 8px 16px 32px; }
+}
+`;
+
 // -- view css --
 
-const STYLE = BASE_CSS; // -- style list --
+const STYLE = BASE_CSS + ROOMS_CSS; // -- style list --
 
 const Base = globalThis.HTMLElement ?? class {};
 
@@ -583,6 +736,8 @@ export class ContromePanel extends Base {
     this._frame = null;
     this._renderWaiting = false;
     this._drag = null;
+    this._expanded = new Map();
+    this._closedFloors = new Set();
     this.attachShadow({ mode: "open" });
     const style = document.createElement("style");
     style.textContent = STYLE;
@@ -812,6 +967,8 @@ export class ContromePanel extends Base {
     if (!rooms.length) return `<div class="empty">${escapeHtml(this._texts().noRooms)}</div>`;
     const floors = groupFloors(rooms);
     switch (view) {
+      case VIEW_ROOMS:
+        return this._renderRooms(floors);
       // -- view switch --
       default:
         return `<div class="empty">${escapeHtml(this._texts()[view])} (${floors.length})</div>`;
@@ -839,10 +996,106 @@ export class ContromePanel extends Base {
         event.preventDefault();
         this._navigatePath(CONFIG_PATH);
         break;
+      case "toggle-card":
+        this._toggleCard(target.dataset.room);
+        break;
+      case "toggle-floor":
+        this._toggleFloor(target.dataset.floor);
+        break;
+      case "toggle-all":
+        this._toggleAll(target.dataset.floor);
+        break;
       // -- click actions --
       default:
         break;
     }
+  }
+
+  _expandedKey(roomKey) {
+    return `${this._mode}:${roomKey}`;
+  }
+
+  /** Cards are open in the expert mode and closed in the compact mode, until toggled. */
+  _isExpanded(room) {
+    const stored = this._expanded.get(this._expandedKey(room.key));
+    return stored ?? this._mode === MODE_EXPERT;
+  }
+
+  _toggleCard(roomKey) {
+    const room = collectRooms(this._hass).find((candidate) => candidate.key === roomKey);
+    if (!room) return;
+    this._expanded.set(this._expandedKey(roomKey), !this._isExpanded(room));
+    this._render();
+  }
+
+  _toggleFloor(floorKey) {
+    if (this._closedFloors.has(floorKey)) this._closedFloors.delete(floorKey);
+    else this._closedFloors.add(floorKey);
+    this._render();
+  }
+
+  _toggleAll(floorKey) {
+    const floor = groupFloors(collectRooms(this._hass)).find((candidate) => candidate.key === floorKey);
+    if (!floor) return;
+    const open = !floor.rooms.every((room) => this._isExpanded(room));
+    for (const room of floor.rooms) this._expanded.set(this._expandedKey(room.key), open);
+    this._render();
+  }
+
+  _floorHead(floor) {
+    const texts = this._texts();
+    const closed = this._closedFloors.has(floor.key);
+    return `<div class="floor-head">
+      <button type="button" class="floor-title" data-action="toggle-floor" data-floor="${escapeHtml(floor.key)}"
+        aria-expanded="${closed ? "false" : "true"}" title="${escapeHtml(texts.toggleFloor)}">
+        ${escapeHtml(floor.name || texts.floorFallback)}${icon("chevronDown")}
+      </button>
+      <span class="spacer"></span>
+      ${this._activeView() === VIEW_ROOMS ? `<button type="button" class="floor-action" data-action="toggle-all" data-floor="${escapeHtml(floor.key)}"
+        aria-label="${escapeHtml(texts.expandAll)}" title="${escapeHtml(texts.expandAll)}">${icon("chevronDoubleDown")}</button>` : ""}
+    </div>`;
+  }
+
+  _renderRooms(floors) {
+    const sections = floors
+      .map((floor) => {
+        const closed = this._closedFloors.has(floor.key);
+        const cards = closed ? "" : `<div class="room-grid">${floor.rooms.map((room) => this._roomCard(room)).join("")}</div>`;
+        return `<section class="floor">${this._floorHead(floor)}${cards}</section>`;
+      })
+      .join("");
+    return `<div class="page-rooms">${sections}</div>`;
+  }
+
+  _roomCard(room) {
+    const texts = this._texts();
+    const expanded = this._isExpanded(room);
+    const frame = room.available ? frameColor(room.current) : null;
+    const classes = ["room-card", expanded ? "is-expanded" : "", room.available ? "" : "is-unavailable"];
+    return `<article class="${classes.join(" ").trim()}"${frame ? ` style="--frame:${frame}"` : ""}>
+      <div class="card-head">${roomIconTile(room)}<span class="card-name">${escapeHtml(room.name)}</span></div>
+      <button type="button" class="card-toggle" data-action="toggle-card" data-room="${escapeHtml(room.key)}"
+        aria-expanded="${expanded ? "true" : "false"}" aria-label="${escapeHtml(expanded ? texts.collapse : texts.expand)}">
+        ${icon(expanded ? "chevronUp" : "chevronDown")}
+      </button>
+      <div class="values">
+        <div><span class="value-label">${escapeHtml(texts.current)}</span><span class="value-big">${degrees(room.current)}</span></div>
+        <div class="value-target"><span class="value-label">${escapeHtml(texts.target)}</span><span class="value-small">${this._targetText(room)}</span></div>
+      </div>
+      ${expanded ? this._cardControls(room) : ""}
+    </article>`;
+  }
+
+  _targetText(room) {
+    return degrees(room.target);
+  }
+
+  _cardControls(room) {
+    const texts = this._texts();
+    if (!room.available) {
+      return `<div class="card-note"><strong>${escapeHtml(texts.unavailable)}</strong><span>${escapeHtml(texts.unavailableHint)}</span></div>`;
+    }
+    return "";
   }
 
   // -- methods --
