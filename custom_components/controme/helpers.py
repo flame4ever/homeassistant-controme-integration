@@ -43,6 +43,14 @@ def find_room(data: Optional[List[Dict[str, Any]]], floor_id: Any, room_id: Any)
             return room
     return None
 
+def floor_info(data: Optional[List[Dict[str, Any]]], floor_id: Any) -> tuple[Optional[int], Optional[str]]:
+    """Return the position of a floor in /temps/ and its name, (None, None) if it is gone."""
+    for index, floor in enumerate(data or []):
+        if isinstance(floor, dict) and floor.get("id") == floor_id:
+            name = floor.get("etagenname")
+            return index, name if isinstance(name, str) and name else None
+    return None, None
+
 def normalize_label(value: Any) -> str:
     """Normalize an "Etage / Raum" label for comparison (NFC, single spaces, casefold)."""
     return " ".join(unicodedata.normalize("NFC", str(value)).split()).casefold()

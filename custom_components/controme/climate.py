@@ -33,8 +33,10 @@ from .coordinator import ContromeConfigEntry
 from .helpers import (
     check_scene_for_room,
     find_room,
+    floor_info,
     is_synthetic_room,
     iter_rooms,
+    normalize_outputs,
     parse_mode_end,
     room_labels,
     scenes_for_room,
@@ -138,8 +140,11 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
     _attr_hvac_modes = [HVACMode.HEAT]
     _attr_hvac_mode = HVACMode.HEAT
     _attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE
-    # The scene list rarely changes, keep it out of the recorder database
-    _unrecorded_attributes = frozenset({"scenes"})
+    # The scene list rarely changes and the attributes for the panel only describe the
+    # room or change with every update, keep them out of the recorder database
+    _unrecorded_attributes = frozenset({
+        "scenes", "floor_id", "floor_index", "room_id", "floor_name", "room_icon", "outputs",
+    })
 
     def __init__(self, coordinator, config_entry, room_data, device_info):
         """Initialize the climate device."""
@@ -172,6 +177,24 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
         self._attr_hvac_action = self._hvac_action_from_outputs(data.get("ausgang"))
         self._temporary_attributes = self._temporary_attributes_from_data(data)
         self._room_scenes = self._room_scenes_from_coordinator()
+        self._panel_attributes = self._panel_attributes_from_data(data)
+
+    def _panel_attributes_from_data(self, data) -> dict[str, Any]:
+        """Return the room description for the dashboard panel, leaving out what is unknown."""
+        attributes = {"floor_id": self._floor_id, "room_id": self._room_id}
+        floor_index, floor_name = floor_info(self.coordinator.data, self._floor_id)
+        if floor_index is not None:
+            attributes["floor_index"] = floor_index
+        if floor_name is not None:
+            attributes["floor_name"] = floor_name
+        room_icon = self.coordinator.room_icons.get((self._floor_id, self._room_id))
+        if room_icon is not None:
+            attributes["room_icon"] = room_icon
+        # Only if /outs/ reported outputs for this room
+        outputs = normalize_outputs(data.get("ausgang"))
+        if outputs:
+            attributes["outputs"] = outputs
+        return attributes
 
     def _room_scenes_from_coordinator(self) -> list[dict[str, Any]] | None:
         """Return the scenes activate_scene would allow for this room, None while the list is unknown."""
@@ -230,10 +253,11 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Return the temporary mode attributes if Controme reports them, and the room's scenes."""
-        if self._room_scenes is None:
-            return self._temporary_attributes
-        return {**self._temporary_attributes, "scenes": self._room_scenes}
+        """Return the temporary mode attributes if Controme reports them, the scenes and room data."""
+        attributes = {**self._temporary_attributes, **self._panel_attributes}
+        if self._room_scenes is not None:
+            attributes["scenes"] = self._room_scenes
+        return attributes
 
     async def _async_write(self, endpoint: str, data: dict[str, Any]) -> str:
         """Send a write request for this room via the central API helper."""

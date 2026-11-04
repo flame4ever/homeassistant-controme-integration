@@ -34,6 +34,7 @@ class FakeCoordinator:
         self.hub_device_id = "hub"
         self.refreshes = 0
         self.scenes = None
+        self.room_icons = {}
 
     async def async_request_refresh(self):
         self.refreshes += 1
@@ -482,6 +483,12 @@ def test_setup_entry_with_and_without_info():
     assert registry.calls == [{**base, "sw_version": "2026-02-25", "hw_version": "pi4"}]
 
 
+def without_panel(attributes):
+    """Return the attributes without the room description for the panel (S7-01)."""
+    panel = {"floor_id", "floor_index", "room_id", "floor_name", "room_icon", "outputs"}
+    return {key: value for key, value in attributes.items() if key not in panel}
+
+
 # S6-06: scenes
 TEST_LABEL = "Test (ßÜÖÄüöä) / Testraum (ßÜÖÄüöä)"
 ALL_LABELS = [f"Etage {n} / Raum {n}" for n in range(1, 11)] + [TEST_LABEL]
@@ -535,23 +542,23 @@ def test_climate_scenes_attribute():
                 if entity.entity_id.startswith("climate.")}
     assert len(climates) == 11
     test_room = climates["climate.controme_testraum_ssuoauoa"]
-    assert test_room.extra_state_attributes == {"scenes": [{"id": 2, "name": "HA-Test"}]}
+    assert without_panel(test_room.extra_state_attributes) == {"scenes": [{"id": 2, "name": "HA-Test"}]}
     for entity_id, entity in climates.items():
         if entity is not test_room:
             # Scene "*" (11 rooms) is never part of a room attribute
-            assert entity.extra_state_attributes == {"scenes": []}, entity_id
-    assert climate.ContromeClimate._unrecorded_attributes == frozenset({"scenes"})
+            assert without_panel(entity.extra_state_attributes) == {"scenes": []}, entity_id
+    assert "scenes" in climate.ContromeClimate._unrecorded_attributes
     # Updated with the coordinator; temporary attributes stay as they were
     coordinator.scenes = [STAR_SCENE]
     coordinator.data[-1]["raeume"][0]["is_temporary_mode"] = False
     test_room._handle_coordinator_update()
-    assert test_room.extra_state_attributes == {"temporary_mode": False, "scenes": []}
+    assert without_panel(test_room.extra_state_attributes) == {"temporary_mode": False, "scenes": []}
 
 
 def test_climate_without_scene_list_unchanged():
     coordinator = FakeCoordinator(scene_house())
     entities = collect_entities(coordinator.data, coordinator)
-    assert all(entity.extra_state_attributes == {} for entity in entities
+    assert all(without_panel(entity.extra_state_attributes) == {} for entity in entities
                if entity.entity_id.startswith("climate."))
 
 
@@ -638,6 +645,88 @@ def test_coordinator_scene_errors_keep_list():
     fresh, _module = make_real_coordinator()
     update(fresh, TimeoutError())
     assert fresh.scenes is None
+
+
+# S7-01: room description for the panel on the climate entities
+PANEL_ATTRIBUTES = {"floor_id", "floor_index", "room_id", "floor_name", "room_icon", "outputs"}
+
+
+def panel_climate(rooms_icons=None, ausgang=None):
+    room = {"id": 13, "name": "Testraum", "temperatur": 21.0, "solltemperatur": 21.0, "betriebsart": "Heating"}
+    if ausgang is not None:
+        room["ausgang"] = ausgang
+    floors = [{"id": 1, "etagenname": "Keller", "raeume": [{"id": 1, "name": "A"}]},
+              {"id": 50, "etagenname": "Test", "raeume": [room]}]
+    room["floor_id"], room["room_id"] = 50, 13
+    coordinator = FakeCoordinator(floors)
+    coordinator.room_icons = rooms_icons or {}
+    return climate.ContromeClimate(coordinator, make_entry(), room, {}), coordinator
+
+
+def test_panel_attributes():
+    entity, _ = panel_climate({(50, 13): "sofa", (1, 1): "bett"}, {" 6": 0, "7": 25})
+    attributes = entity.extra_state_attributes
+    assert attributes["floor_id"] == 50 and attributes["room_id"] == 13
+    assert attributes["floor_index"] == 1 and attributes["floor_name"] == "Test"
+    assert attributes["room_icon"] == "sofa"
+    assert attributes["outputs"] == {"6": 0, "7": 25}
+
+
+def test_panel_attributes_left_out_when_unknown():
+    # No /rooms/ data and no /outs/ data (or an empty result for the room)
+    for ausgang in (None, {}):
+        entity, _ = panel_climate(None, ausgang)
+        attributes = entity.extra_state_attributes
+        assert "room_icon" not in attributes and "outputs" not in attributes, ausgang
+        assert attributes["floor_name"] == "Test"
+    # Floor without a name, floor gone
+    entity, coordinator = panel_climate()
+    coordinator.data[1].pop("etagenname")
+    entity._handle_coordinator_update()
+    assert "floor_name" not in entity.extra_state_attributes
+    assert entity.extra_state_attributes["floor_index"] == 1
+    assert helpers.floor_info(None, 1) == (None, None)
+    assert helpers.floor_info([None, {"id": 2, "etagenname": ""}], 2) == (1, None)
+
+
+def test_panel_attributes_all_unrecorded():
+    assert PANEL_ATTRIBUTES <= climate.ContromeClimate._unrecorded_attributes
+    assert "scenes" in climate.ContromeClimate._unrecorded_attributes
+
+
+def rooms_payload():
+    return [{"id": 5, "raeume": [{"id": 13, "icon": "sofa"}, {"id": 14, "icon": ""}, {"id": 15}, None]},
+            None, {"id": 6, "raeume": "x"}]
+
+
+def test_coordinator_room_icons_throttled_and_errors():
+    real, module = make_real_coordinator()
+    assert real.room_icons == {}
+    update(real, FakeResponse(payload=LIVE_SCENES))
+    # /temps/, /outs/ and the scenes answered, the icon read got no list: nothing known
+    assert real.room_icons == {}
+    assert any(url.endswith("/rooms/") for url in SESSION.gets)
+    assert SESSION.get_timeouts[-1].total == 5
+    # Not read again before the interval
+    real.hass.loop.now += module.ROOM_ICONS_REFRESH_SECONDS - 1
+    update(real, FakeResponse(payload=LIVE_SCENES))
+    assert not any(url.endswith("/rooms/") for url in SESSION.gets)
+    # The scene read of this run is throttled too, so the next answers belong to /rooms/
+    real.hass.loop.now += 1
+    real._scenes_read_at = real.hass.loop.now
+    data, _reads = update(real, FakeResponse(payload=rooms_payload()))
+    assert [url for url in SESSION.gets if url.endswith("/rooms/")] == [
+        "http://controme.local/get/json/v1/1/rooms/"]
+    assert real.room_icons == {(5, 13): "sofa"}
+    assert len(data) == 11
+    # Errors keep the last icons and never fail the main update
+    for response in (TimeoutError(), ha_stubs.ClientError("x"), FakeResponse(500),
+                     FakeResponse(payload=ValueError("no JSON")), FakeResponse(payload={})):
+        real.hass.loop.now += module.ROOM_ICONS_REFRESH_SECONDS
+        real._scenes_read_at = real.hass.loop.now
+        data, _reads = update(real, response)
+        assert len(data) == 11 and real.room_icons == {(5, 13): "sofa"}, response
+    assert SESSION.posts == []
 
 
 def run(namespace):

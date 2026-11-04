@@ -27,6 +27,7 @@ class FakeCoordinator:
         self.last_update_success = True
         self.refreshes = 0
         self.scenes = None
+        self.room_icons = {}
         self.scenes_invalidated = 0
 
     async def async_request_refresh(self):
@@ -424,9 +425,15 @@ def test_services_yaml_matches_schema():
         assert set(service_data.get("fields", {})) == set(translations["services"][name].get("fields", {})), name
 
 
+def without_panel(attributes):
+    """Return the attributes without the room description for the panel (S7-01)."""
+    panel = {"floor_id", "floor_index", "room_id", "floor_name", "room_icon", "outputs"}
+    return {key: value for key, value in attributes.items() if key not in panel}
+
+
 def test_temporary_attributes_only_when_reported():
     entity, _ = make_climate()
-    assert entity.extra_state_attributes == {}
+    assert without_panel(entity.extra_state_attributes) == {}
     room = {"id": 13, "name": "R", "solltemperatur": 21.5, "is_temporary_mode": True,
             "mode_end_datetime": "2026-10-31 14:30:00", "perm_solltemperatur": "21.0"}
     entity, _ = make_climate(room)
@@ -436,7 +443,7 @@ def test_temporary_attributes_only_when_reported():
     assert attributes["permanent_target_temperature"] == 21.0
     entity, _ = make_climate({"id": 13, "name": "R", "is_temporary_mode": "false",
                               "mode_end_datetime": ""})
-    assert entity.extra_state_attributes == {"temporary_mode": False, "temporary_until": None}
+    assert without_panel(entity.extra_state_attributes) == {"temporary_mode": False, "temporary_until": None}
 
 
 # S4b-03: activate_scene service

@@ -41,6 +41,11 @@ def scenes_read_url(base_url: str, house_id: Any) -> str:
     return f"{base_url.rstrip('/')}/get/json/v1/{house_id}/temperaturszenen/"
 
 
+def rooms_read_url(base_url: str, house_id: Any) -> str:
+    """Return the read URL of the room list (floors with rooms and their icon names)."""
+    return f"{base_url.rstrip('/')}/get/json/v1/{house_id}/rooms/"
+
+
 def info_read_url(base_url: str, house_id: Any) -> str:
     """Return the read URL of the system info (hw, sw-date, branch; empty on some firmwares)."""
     return f"{base_url.rstrip('/')}/get/json/v1/{house_id}/info/"
