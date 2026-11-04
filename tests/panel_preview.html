@@ -18,7 +18,7 @@
 // Serve the repository root from localhost (py -3.13 -m http.server --bind 127.0.0.1 8765),
 // then open /tests/panel_preview.html with these optional query parameters:
 //   view=rooms|pro|timelapse   mode=compact   dark=1   lang=en
-//   allow=all|none             valves=mean|none   history=error   write=error
+//   allow=all|none             valves=mean|none   history=error   write=error|unauthorized
 //   frame=0..288               extras=0 (leave out the edge-case floor)
 //   expand=none                confirm=1 (rooms view: open a confirmation in the allowed room)
 // Calls of the panel are recorded in window.__panelCalls, nothing is sent anywhere.
@@ -69,7 +69,7 @@ const FLOORS = [
 ];
 // Edge cases: the only room without valve history gaps, outputs, offset or data
 const EXTRA_FLOOR = { id: 4, name: "Sonderfälle", rooms: [
-  { id: 41, name: "Testraum (ßÜÖÄüöä)", icon: "unbekannt", r: [21.7, 21.0], p: [21.7, 21, 0.14], t: [21.7, 21, []], outputs: null },
+  { id: 41, name: "Testraum (ßÜÖÄüöä)", icon: "unbekannt", r: [21.7, 21.3], p: [21.7, 21, 0.14], t: [21.7, 21, []], outputs: null },
   { id: 42, name: "Flur ohne Ausgänge", icon: "stufen", r: [20.5, 20.0], p: [20.5, 20, -0.3], t: [20.5, 20, []], outputs: null },
   { id: 43, name: "Keller mit Rücklauf", icon: null, r: [19.5, 20.0], p: [19.5, 20, 0.3], t: [19.5, 20, [50]], outputs: { " 20": 25, 21: 0, 22: 1 }, returns: { "Rücklauf Keller": 31.37, "Keller RL 2": 28.5 } },
   { id: 44, name: "Ohne Offset", icon: "bett", r: [20.0, 20.5], p: [20, 20.5, null], t: [20, 20.5, []], outputs: null, gaps: true },
@@ -192,7 +192,10 @@ const hass = {
         return { write_entities: writeEntities };
       case "controme/panel/set_temporary_temperature":
         if (params.get("write") === "error") {
-          throw { code: "service_validation_error", message: "Mock: refused", translation_key: "panel_write_not_allowed" };
+          throw { code: "home_assistant_error", message: "Mock: refused", translation_domain: "controme", translation_key: "panel_write_not_allowed" };
+        }
+        if (params.get("write") === "unauthorized") {
+          throw { code: "unauthorized", message: "Unauthorized" };
         }
         // Like the integration: the new target shows up some seconds later
         setTimeout(() => {
@@ -222,6 +225,18 @@ const hass = {
     }
   },
   callService: forbidden("callService"),
+  // Like hass.loadBackendTranslation: the texts of translations/*.json for the panel errors
+  async loadBackendTranslation(category, integration) {
+    window.__panelCalls.push({ translation: [category, integration] });
+    const texts = (params.get("lang") ?? "de") === "de" ? {
+      panel_write_not_allowed: "Dieser Raum ist für Änderungen aus dem Panel nicht freigegeben (siehe Controme-Optionen). Es wurde nichts gesendet.",
+      panel_unauthorized: "Ihr Home-Assistant-Benutzer darf diesen Raum nicht ändern. Es wurde nichts gesendet.",
+    } : {
+      panel_write_not_allowed: "This room is not released for changes from the panel (see the Controme options). Nothing was sent.",
+      panel_unauthorized: "Your Home Assistant user may not change this room. Nothing was sent.",
+    };
+    return (key) => texts[key.split(".")[3]] ?? "";
+  },
 };
 
 // The panel navigates with pushState, here this only changes the route of the mock
@@ -243,7 +258,7 @@ panel._mode = params.get("mode") === "compact" ? "compact" : "expert";
 panel.hass = hass;
 if (params.get("frame") !== null) {
   // The history is loaded asynchronously, wait for it before jumping to the frame
-  const jump = () => (panel._history?.state === "loading" ? setTimeout(jump, 20) : panel._setFrame(Number(params.get("frame"))));
+  const jump = () => (panel._history?.state === "ready" ? panel._setFrame(Number(params.get("frame"))) : setTimeout(jump, 20));
   setTimeout(jump, 50);
 }
 window.__panel = panel;

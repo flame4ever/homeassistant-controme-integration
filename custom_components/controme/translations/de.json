@@ -75,7 +75,7 @@
                 },
                 "data_description": {
                     "stale_threshold": "Minuten ohne Übertragung, nach denen ein Sensor als veraltet gilt (mindestens 5, höchstens 1440, Standard 15).",
-                    "panel_write_entities": "Nur diese Räume lassen sich im Dashboard-Panel kurzzeitig anheben, alle anderen sind nur lesbar. Das schützt nur das Panel: Dienste, Automationen und andere Karten werden nicht eingeschränkt, und es ist keine Benutzerrechteverwaltung. Nach dem Umbenennen einer Entität fällt sie aus dieser Liste, bis sie erneut gewählt wird."
+                    "panel_write_entities": "Nur diese Räume lassen sich im Dashboard-Panel kurzzeitig anheben, alle anderen sind nur lesbar. Das schützt nur das Panel: Dienste, Automationen und andere Karten werden nicht eingeschränkt, und es ist keine Benutzerrechteverwaltung. Eine umbenannte Entität bleibt auf dieser Liste."
                 }
             }
         }
@@ -206,6 +206,12 @@
         },
         "panel_entry_not_loaded": {
             "message": "Die Controme-Integration dieses Raums ist nicht geladen. Es wurde nichts gesendet."
+        },
+        "panel_room_unavailable": {
+            "message": "Dieser Raum ist gerade nicht verfügbar. Es wurde nichts gesendet."
+        },
+        "panel_unauthorized": {
+            "message": "Ihr Home-Assistant-Benutzer darf diesen Raum nicht ändern. Es wurde nichts gesendet."
         },
         "panel_write_not_allowed": {
             "message": "Dieser Raum ist für Änderungen aus dem Panel nicht freigegeben (siehe Controme-Optionen). Es wurde nichts gesendet."

@@ -12,7 +12,12 @@ import {
   areaPaths,
   axisTicks,
   clampToStep,
+  ContromePanel,
+  DRAG_THRESHOLD_PX,
   collectRooms,
+  dragValue,
+  errorText,
+  steppedValue,
   effectiveTarget,
   frameColor,
   groupFloors,
@@ -96,6 +101,136 @@ function run(events, context = CONTEXT, start = WRITE_IDLE) {
   }
   return { state, sends };
 }
+
+test("targets outside the grid: arrows go to the next grid value, back to the target", () => {
+  assert.equal(steppedValue(23.3, 0.5, 23.3, 28.3), 23.5);
+  assert.equal(steppedValue(23.5, 0.5, 23.3, 28.3), 24);
+  assert.equal(steppedValue(23.5, -0.5, 23.3, 28.3), 23.3);
+  assert.equal(steppedValue(23.3, -0.5, 23.3, 28.3), 23.3);
+  assert.equal(steppedValue(28, 0.5, 23.3, 28.3), 28);
+  assert.equal(steppedValue(21, 0.5, 21, 26), 21.5);
+  assert.equal(steppedValue(26, 0.5, 21, 26), 26);
+  const off = { allowed: true, available: true, busy: false, base: 23.3, min: 23.3, max: 28.3, duration: 120 };
+  assert.equal(writeReducer(WRITE_IDLE, { type: "step", delta: 0.5 }, off).state.value, 23.5);
+  // Back at the target releasing opens nothing
+  const back = run([{ type: "step", delta: 0.5 }, { type: "step", delta: -0.5 }, { type: "release" }], off);
+  assert.equal(back.state.phase, "idle");
+});
+
+test("targets outside the grid: the start of the slider stays the target", () => {
+  const range = { min: 23.3, max: 28.3 };
+  assert.equal(valueFromRatio(0, range), 23.3);
+  assert.equal(dragValue(0, 0, 270, range), 23.3);
+  assert.equal(valueFromRatio(0.04, range), 23.5);
+  assert.equal(dragValue(0, 54, 270, range), 24.5);
+  assert.equal(dragValue(0.5, -500, 270, range), 23.3);
+  assert.ok(DRAG_THRESHOLD_PX >= 3);
+});
+
+function panelForKeys(states) {
+  const panel = Object.create(ContromePanel.prototype);
+  const dispatched = [];
+  Object.assign(panel, {
+    _write: new Map(states),
+    _drag: null,
+    _frame: null,
+    _playFrame: null,
+    _pendingTimers: new Map(),
+    _renders: 0,
+    _render() { this._renders += 1; },
+    _dispatchWrite(entityId, event) { dispatched.push([entityId, event.type]); this._write.delete(entityId); },
+  });
+  panel._globalKey = (event) => panel._onGlobalKey(event);
+  return { panel, dispatched };
+}
+
+test("Escape cancels an open confirmation wherever the focus is, nothing else", () => {
+  const { panel, dispatched } = panelForKeys([
+    ["climate.a", { phase: "confirm", value: 22 }],
+    ["climate.b", { phase: "drag", value: 23 }],
+    ["climate.c", { phase: "pending", value: 24 }],
+  ]);
+  panel._onGlobalKey({ key: "Enter" });
+  assert.deepEqual(dispatched, []);
+  panel._onGlobalKey({ key: "Escape" });
+  assert.deepEqual(dispatched, [["climate.a", "cancel"], ["climate.b", "cancel"]]);
+  assert.equal(panel._renders, 1);
+  panel._onGlobalKey({ key: "Escape" });
+  assert.equal(panel._renders, 1, "nothing open, nothing to do");
+});
+
+test("the Escape listener is removed on disconnect", () => {
+  const { panel } = panelForKeys([]);
+  const listeners = new Set();
+  const originals = [globalThis.addEventListener, globalThis.removeEventListener, globalThis.requestAnimationFrame];
+  globalThis.addEventListener = (type, listener) => listeners.add(`${type}`) && (panel._seen1 = listener);
+  globalThis.removeEventListener = (type, listener) => {
+    assert.equal(listener, panel._globalKey);
+    listeners.delete(`${type}`);
+  };
+  globalThis.requestAnimationFrame = () => 1;
+  try {
+    panel.connectedCallback();
+    assert.ok(listeners.has("keydown"));
+    assert.equal(panel._seen1, panel._globalKey);
+    panel._frame = null;
+    panel.disconnectedCallback();
+    assert.ok(!listeners.has("keydown"));
+  } finally {
+    [globalThis.addEventListener, globalThis.removeEventListener, globalThis.requestAnimationFrame] = originals;
+  }
+});
+
+test("errors: translated by the integration, one source for panel and services", () => {
+  const texts = {
+    "component.controme.exceptions.panel_write_not_allowed.message": "Nicht freigegeben",
+    "component.controme.exceptions.write_failed.message": "Fehler {error}",
+    "component.controme.exceptions.panel_unauthorized.message": "Keine Berechtigung",
+  };
+  const localize = (key, placeholders) => (texts[key] ?? "").replace("{error}", placeholders?.error ?? "");
+  const err = { code: "home_assistant_error", message: "Not allowed", translation_domain: "controme", translation_key: "panel_write_not_allowed" };
+  assert.equal(errorText(err, localize), "Nicht freigegeben");
+  assert.equal(errorText({ ...err, translation_key: "write_failed", translation_placeholders: { error: "HTTP 500" } }, localize), "Fehler HTTP 500");
+  assert.equal(errorText({ code: "unauthorized", message: "Unauthorized" }, localize), "Keine Berechtigung");
+  // Not loaded or not translated: the message of the server
+  assert.equal(errorText(err, null), "Not allowed");
+  assert.equal(errorText({ ...err, translation_key: "other" }, localize), "Not allowed");
+  assert.equal(errorText({ code: "unknown" }, localize), "");
+  assert.equal(errorText(undefined, localize), "");
+});
+
+test("no own dictionary of error texts, and every key exists in both languages", () => {
+  const source = readFileSync(SOURCE_URL, "utf8");
+  assert.ok(!source.includes("errors:"), "errors come from the translations of the integration");
+  assert.ok(source.includes('loadBackendTranslation("exceptions", "controme")'));
+  for (const language of ["en", "de"]) {
+    const url = new URL(`../../custom_components/controme/translations/${language}.json`, import.meta.url);
+    const { exceptions } = JSON.parse(readFileSync(url, "utf8"));
+    for (const key of ["panel_not_a_room", "panel_entry_not_loaded", "panel_room_unavailable", "panel_write_not_allowed", "panel_unauthorized"]) {
+      assert.ok(exceptions[key]?.message, `${language}: ${key}`);
+    }
+  }
+});
+
+test("layout: height without the safe area, touch areas on phones", () => {
+  const source = readFileSync(SOURCE_URL, "utf8");
+  assert.ok(source.includes("calc(100dvh - var(--safe-area-inset-top, 0px) - var(--safe-area-inset-bottom, 0px))"));
+  assert.ok(!/height: 100dvh/.test(source));
+  const touch = source.slice(source.indexOf("const TOUCH_CSS"), source.indexOf("const STYLE"));
+  for (const selector of [".mode-toggle button::after", ".floor-title::after", ".floor-action::after", ".play-button::after", ".tl-link::after", ".tl-progress::after"]) {
+    assert.ok(touch.includes(selector), selector);
+  }
+  assert.ok(touch.includes("max-width: 869px"));
+  assert.ok(touch.includes(".tl-area, .tl-axis { pointer-events: none; }"), "nothing covers the timeline");
+});
+
+test("a click without movement opens nothing", () => {
+  const source = readFileSync(SOURCE_URL, "utf8");
+  const down = source.slice(source.indexOf("  _onPointerDown(event)"), source.indexOf("  _onPointerMove(event)"));
+  assert.ok(!down.includes("_moveDrag"), "pressing alone does not change the value");
+  const up = source.slice(source.indexOf("  _onPointerUp(event)"), source.indexOf("  _onPointerCancel(event)"));
+  assert.ok(up.includes('if (moved) this._dispatchWrite(entityId, { type: "release" })'));
+});
 
 test("write UI: only confirm sends, with the value and the duration", () => {
   const { state, sends } = run([{ type: "drag", value: 22.5 }, { type: "release" }, { type: "confirm" }]);

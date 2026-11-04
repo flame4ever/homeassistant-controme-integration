@@ -11,7 +11,7 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.const import ATTR_ENTITY_ID, ATTR_TEMPERATURE
+from homeassistant.const import ATTR_ENTITY_ID, ATTR_TEMPERATURE, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
@@ -31,18 +31,22 @@ CLIMATE_DOMAIN = "climate"
 
 
 def _allowed_entities(hass: HomeAssistant, entry: ConfigEntry) -> list[str]:
-    """Return the allowlist of a config entry, only with its own Controme climate entities."""
+    """Return the current entity IDs of the allowlist, only its own Controme climate entities.
+
+    The option stores entity registry IDs, so a later entity with a reused entity ID is not
+    allowed. Options saved by an earlier version hold entity IDs, the registry resolves both.
+    """
     registry = er.async_get(hass)
     allowed = []
-    for entity_id in entry.options.get(CONF_PANEL_WRITE_ENTITIES) or []:
-        registered = registry.async_get(entity_id)
+    for stored_id in entry.options.get(CONF_PANEL_WRITE_ENTITIES) or []:
+        registered = registry.async_get(stored_id)
         if (
             registered is not None
             and registered.platform == DOMAIN
             and registered.domain == CLIMATE_DOMAIN
             and registered.config_entry_id == entry.entry_id
         ):
-            allowed.append(entity_id)
+            allowed.append(registered.entity_id)
     return allowed
 
 
@@ -82,6 +86,12 @@ async def websocket_panel_set_temporary_temperature(
     if entity_id not in _allowed_entities(hass, entry):
         _LOGGER.debug("Panel write refused, not in the allowlist: %s", entity_id)
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key="panel_write_not_allowed")
+
+    # An entity service skips unavailable entities silently, this would look like a success
+    state = hass.states.get(entity_id)
+    if state is None or state.state == STATE_UNAVAILABLE:
+        _LOGGER.debug("Panel write refused, room not available: %s", entity_id)
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="panel_room_unavailable")
 
     await hass.services.async_call(
         DOMAIN,

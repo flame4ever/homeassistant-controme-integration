@@ -125,6 +125,12 @@ class _Optional(str):
     """voluptuous.Optional: compares like its key, so schemas stay plain dicts."""
 
 
+def _make_optional(key, default):
+    optional = _Optional(key)
+    optional.default = default
+    return optional
+
+
 def validate_schema(schema, data):
     """Apply a schema dict like voluptuous: required keys, values, no extra keys."""
     for key in schema:
@@ -328,6 +334,7 @@ def install(time_zone):
     modules["homeassistant.components.sensor"].SensorEntityDescription = SensorEntityDescription
     modules["homeassistant.const"].PERCENTAGE = "%"
     modules["homeassistant.const"].ATTR_ENTITY_ID = "entity_id"
+    modules["homeassistant.const"].STATE_UNAVAILABLE = "unavailable"
     modules["homeassistant.helpers.config_validation"].entity_id = cv_entity_id
     modules["homeassistant.components.http"].StaticPathConfig = StaticPathConfig
     modules["homeassistant.components.panel_custom"].async_register_panel = async_register_panel
@@ -347,7 +354,7 @@ def install(time_zone):
     vol = modules["voluptuous"]
     vol.Invalid = Invalid
     vol.Required = lambda key, **kwargs: _Required(key)
-    vol.Optional = lambda key, **kwargs: _Optional(key)
+    vol.Optional = lambda key, default=None, **kwargs: _make_optional(key, default)
     vol.All = lambda *validators: validators
     vol.Schema = lambda schema, **kwargs: schema
     if str(ROOT) not in sys.path:

@@ -110,10 +110,49 @@ export function ratioFromValue(value, range) {
   return Math.min(1, Math.max(0, (value - range.min) / (range.max - range.min)));
 }
 
-/** The slider value for a pointer position from 0 to 1. */
+/** The slider value for a pointer position from 0 to 1: a value on the grid, or the current target. */
 export function valueFromRatio(ratio, range) {
   const bounded = Math.min(1, Math.max(0, ratio));
-  return clampToStep(range.min + bounded * (range.max - range.min), range.min, range.max);
+  const raw = range.min + bounded * (range.max - range.min);
+  const onGrid = clampToStep(raw, range.min, range.max);
+  return Math.abs(raw - range.min) < Math.abs(raw - onGrid) ? range.min : onGrid;
+}
+
+/** The next grid value for an arrow key; below the grid it goes back to the current target. */
+export function steppedValue(current, delta, min, max) {
+  const position = current / TEMP_STEP;
+  const nearest = Math.round(position);
+  const onGrid = Math.abs(position - nearest) < 1e-9;
+  const step = delta > 0
+    ? (onGrid ? nearest + 1 : Math.ceil(position))
+    : (onGrid ? nearest - 1 : Math.floor(position));
+  const next = step * TEMP_STEP;
+  if (next < min) return min;
+  const high = Math.floor(max / TEMP_STEP) * TEMP_STEP;
+  return next > high ? Math.max(current, high) : next;
+}
+
+// A press without this much movement is a click and changes nothing
+export const DRAG_THRESHOLD_PX = 3;
+
+/** The slider value while dragging: where the handle started plus the pointer movement. */
+export function dragValue(startRatio, deltaX, usableWidth, range) {
+  return valueFromRatio(startRatio + deltaX / usableWidth, range);
+}
+
+/** The text of an error of the integration in the language of the user, from its translations. */
+export function errorText(err, localize) {
+  const translate = (domain, key, placeholders) =>
+    (typeof localize === "function" && localize(`component.${domain}.exceptions.${key}.message`, placeholders)) || "";
+  if (err?.translation_domain && err?.translation_key) {
+    const text = translate(err.translation_domain, err.translation_key, err.translation_placeholders ?? undefined);
+    if (text) return text;
+  }
+  if (err?.code === "unauthorized") {
+    const text = translate("controme", "panel_unauthorized");
+    if (text) return text;
+  }
+  return typeof err?.message === "string" ? err.message : "";
 }
 
 export const WRITE_IDLE = Object.freeze({ phase: "idle" });
@@ -137,7 +176,7 @@ export function writeReducer(state, event, context) {
     case "step": {
       if (!editable || !context.allowed || !context.available) return keep;
       const current = isNumber(state.value) ? state.value : context.base;
-      const value = clampToStep(current + event.delta, context.min, context.max);
+      const value = steppedValue(current, event.delta, context.min, context.max);
       return { state: { phase: "drag", value }, send: null };
     }
     case "release":
@@ -370,12 +409,6 @@ const TEXTS = {
     pendingHint: "Controme meldet den Wert nach einigen Sekunden.",
     writeFailed: "Nicht übernommen",
     maxReached: "Die Höchsttemperatur ist erreicht.",
-    errors: {
-      panel_not_a_room: "Das Panel kann nur Controme-Räume ändern. Es wurde nichts gesendet.",
-      panel_entry_not_loaded: "Die Controme-Integration ist nicht geladen. Es wurde nichts gesendet.",
-      panel_write_not_allowed: "Dieser Raum ist für das Panel nicht freigegeben. Es wurde nichts gesendet.",
-      unknown: "Die Änderung konnte nicht gesendet werden.",
-    },
   },
   en: {
     rooms: "Rooms",
@@ -428,12 +461,6 @@ const TEXTS = {
     pendingHint: "Controme reports the value after a few seconds.",
     writeFailed: "Not applied",
     maxReached: "The maximum temperature is reached.",
-    errors: {
-      panel_not_a_room: "The panel can only change Controme rooms. Nothing was sent.",
-      panel_entry_not_loaded: "The Controme integration is not loaded. Nothing was sent.",
-      panel_write_not_allowed: "This room is not released for the panel. Nothing was sent.",
-      unknown: "The change could not be sent.",
-    },
   },
 };
 
@@ -606,8 +633,9 @@ a { color: inherit; text-decoration: none; }
 .app {
   position: relative;
   display: flex;
-  height: 100vh;
-  height: 100dvh;
+  /* ha-panel-custom pads itself by the safe area and sets no height of its own */
+  height: calc(100vh - var(--safe-area-inset-top, 0px) - var(--safe-area-inset-bottom, 0px));
+  height: calc(100dvh - var(--safe-area-inset-top, 0px) - var(--safe-area-inset-bottom, 0px));
   background: var(--bg);
   color: var(--text);
   font-family: "Source Sans 3", "Source Sans Pro", var(--ha-font-family-body, Roboto), sans-serif;
@@ -751,7 +779,7 @@ a { color: inherit; text-decoration: none; }
 :host([narrow]) .tabs { display: flex; }
 .tabs {
   overflow-y: hidden;
-  flex: 0 0 44px;
+  flex: 0 0 45px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
   overflow-x: auto;
@@ -933,9 +961,6 @@ const ROOMS_CSS = `
 .confirm-yes { background: var(--accent-dark); color: #ffffff; }
 .confirm-no { border: 1px solid var(--line); color: var(--text-2); }
 .is-editing { color: var(--accent-text); }
-@media (pointer: coarse) {
-  .duration-options button, .confirm-actions button { min-height: 44px; }
-}
 @container (max-width: 1239px) { .room-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @container (max-width: 639px) {
   .room-grid { grid-template-columns: minmax(0, 1fr); }
@@ -1162,7 +1187,30 @@ const TIMELAPSE_CSS = `
 
 // -- view css --
 
-const STYLE = BASE_CSS + ROOMS_CSS + PRO_CSS + TIMELAPSE_CSS;
+// Touch areas of at least 44 px on phones and touch screens, without changing how anything looks
+const TOUCH_CSS = `
+@media (max-width: 869px), (pointer: coarse) {
+  .mode-toggle button, .floor-title, .floor-action, .play-button, .tl-link,
+  .duration-options button, .confirm-actions button { position: relative; }
+  .mode-toggle button::after, .floor-title::after, .floor-action::after, .play-button::after,
+  .tl-link::after, .duration-options button::after, .confirm-actions button::after, .tl-progress::after {
+    content: "";
+    position: absolute;
+  }
+  .mode-toggle button::after { inset: -8px 0; }
+  .floor-title { min-width: 44px; }
+  .floor-title::after { inset: -6px 0; }
+  .floor-action::after { inset: -6px; }
+  .play-button::after { inset: -2px; }
+  .tl-link::after { inset: -15px -6px; }
+  .duration-options button::after { inset: -9px 0; }
+  .confirm-actions button::after { inset: -4px 0; }
+  .tl-progress::after { inset: -14px 0; }
+  .tl-area, .tl-axis { pointer-events: none; }
+}
+`;
+
+const STYLE = BASE_CSS + ROOMS_CSS + PRO_CSS + TIMELAPSE_CSS + TOUCH_CSS;
 
 const Base = globalThis.HTMLElement ?? class {};
 
@@ -1203,6 +1251,7 @@ export class ContromePanel extends Base {
     this._app.className = "app";
     this.shadowRoot.append(this._app);
     this._template = document.createElement("template");
+    this._globalKey = (event) => this._onGlobalKey(event);
     this.shadowRoot.addEventListener("click", (event) => this._onClick(event));
     this.shadowRoot.addEventListener("keydown", (event) => this._onKeyDown(event));
     this.shadowRoot.addEventListener("pointerdown", (event) => this._onPointerDown(event));
@@ -1253,11 +1302,13 @@ export class ContromePanel extends Base {
   }
 
   connectedCallback() {
+    globalThis.addEventListener("keydown", this._globalKey);
     if (this._hass) this._loadConfig();
     this._queueRender();
   }
 
   disconnectedCallback() {
+    globalThis.removeEventListener("keydown", this._globalKey);
     if (this._frame !== null) cancelAnimationFrame(this._frame);
     this._frame = null;
     this._renderWaiting = false;
@@ -1646,7 +1697,7 @@ export class ContromePanel extends Base {
         aria-pressed="${minutes === duration ? "true" : "false"}">${escapeHtml(texts.durations[minutes])}</button>`
     ).join("");
     const error = state.phase === "error"
-      ? `<div class="card-note note-error" role="alert"><strong>${escapeHtml(texts.writeFailed)}</strong><span>${escapeHtml(state.message)}</span></div>`
+      ? `<div class="card-note note-error" role="alert"><strong>${escapeHtml(texts.writeFailed)}</strong>${state.message ? `<span>${escapeHtml(state.message)}</span>` : ""}</div>`
       : "";
     const question = state.phase === "confirm"
       ? `<div class="confirm" role="group">
@@ -1717,14 +1768,21 @@ export class ContromePanel extends Base {
         this._queueRender();
       }, PENDING_TIMEOUT_MS));
     } catch (err) {
-      const texts = this._texts();
-      const message = texts.errors[err?.translation_key] ?? err?.message ?? texts.errors.unknown;
-      this._dispatchWrite(entityId, { type: "failed", message });
+      this._dispatchWrite(entityId, { type: "failed", message: errorText(err, await this._loadErrorTexts()) });
       // The allowlist may have changed in the meantime
       this._loadConfig();
     } finally {
       this._busy = false;
       this._queueRender();
+    }
+  }
+
+  /** The translations of the integration's errors, the same texts as for service errors. */
+  async _loadErrorTexts() {
+    try {
+      return await this._hass.loadBackendTranslation("exceptions", "controme");
+    } catch (_err) {
+      return null;
     }
   }
 
@@ -2070,6 +2128,16 @@ export class ContromePanel extends Base {
     </article>`;
   }
 
+  /** Escape cancels open confirmations and adjustments, wherever the focus is. */
+  _onGlobalKey(event) {
+    if (event.key !== "Escape") return;
+    const open = [...this._write].filter(([, state]) => state.phase === "confirm" || state.phase === "drag");
+    if (!open.length) return;
+    this._cancelDrag();
+    for (const [entityId] of open) this._dispatchWrite(entityId, { type: "cancel" });
+    this._render();
+  }
+
   _onKeyDown(event) {
     if (!(event.target instanceof Element)) return;
     if (event.target.closest('[data-role="scrub"]')) {
@@ -2078,16 +2146,6 @@ export class ContromePanel extends Base {
         event.preventDefault();
         this._stopPlayback();
         this._setFrame(this._frameIndex + steps[event.key]);
-      }
-      return;
-    }
-    const card = event.target.closest(".room-card");
-    if (event.key === "Escape" && card) {
-      const slider = card.querySelector(".slider");
-      if (slider && this._write.has(slider.dataset.room)) {
-        this._cancelDrag();
-        this._dispatchWrite(slider.dataset.room, { type: "cancel" });
-        this._render();
       }
       return;
     }
@@ -2136,9 +2194,13 @@ export class ContromePanel extends Base {
     event.preventDefault();
     handle.focus();
     handle.setPointerCapture?.(event.pointerId);
-    this._drag = { entityId: room.climateId, pointerId: event.pointerId, slider, handle, range: { min: context.min, max: context.max } };
+    const range = { min: context.min, max: context.max };
+    const shown = Number(handle.getAttribute("aria-valuenow"));
+    this._drag = {
+      entityId: room.climateId, pointerId: event.pointerId, slider, handle, range,
+      startX: event.clientX, startRatio: ratioFromValue(shown, range), moved: false,
+    };
     slider.classList.add("is-dragging");
-    this._moveDrag(event);
   }
 
   _onPointerMove(event) {
@@ -2150,11 +2212,13 @@ export class ContromePanel extends Base {
   }
 
   _moveDrag(event) {
-    const { slider, handle, range, entityId } = this._drag;
-    const rect = slider.getBoundingClientRect();
-    const usable = rect.width - 26;
+    const { slider, handle, range, entityId, startX, startRatio } = this._drag;
+    const deltaX = event.clientX - startX;
+    if (!this._drag.moved && Math.abs(deltaX) < DRAG_THRESHOLD_PX) return;
+    this._drag.moved = true;
+    const usable = slider.getBoundingClientRect().width - 26;
     if (usable <= 0) return;
-    const value = valueFromRatio((event.clientX - rect.left - 13) / usable, range);
+    const value = dragValue(startRatio, deltaX, usable, range);
     this._dispatchWrite(entityId, { type: "drag", value });
     // Only the slider and the target value are updated while dragging, nothing else renders
     const ratio = ratioFromValue(value, range).toFixed(4);
@@ -2172,10 +2236,10 @@ export class ContromePanel extends Base {
       return;
     }
     if (this._drag?.pointerId !== event.pointerId) return;
-    const { entityId } = this._drag;
+    const { entityId, moved } = this._drag;
     this._cancelDrag();
-    // Releasing only opens the confirmation
-    this._dispatchWrite(entityId, { type: "release" });
+    // Releasing only opens the confirmation, and a click without movement not even that
+    if (moved) this._dispatchWrite(entityId, { type: "release" });
     this._render();
   }
 
@@ -2185,9 +2249,9 @@ export class ContromePanel extends Base {
       return;
     }
     if (this._drag?.pointerId !== event.pointerId) return;
-    const { entityId } = this._drag;
+    const { entityId, moved } = this._drag;
     this._cancelDrag();
-    this._dispatchWrite(entityId, { type: "cancel" });
+    if (moved) this._dispatchWrite(entityId, { type: "cancel" });
     this._render();
   }
 

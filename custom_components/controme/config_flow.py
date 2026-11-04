@@ -6,6 +6,7 @@ import aiohttp
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntry, ConfigFlowResult
 from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     EntitySelector,
@@ -274,17 +275,24 @@ class ContromeOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input: Optional[dict[str, Any]] = None) -> ConfigFlowResult:
         """Manage the stale sensor threshold and the rooms the panel may write to."""
         if user_input is not None:
-            # The number selector returns a float, the threshold is stored in whole minutes
+            # The number selector returns a float, the threshold is stored in whole minutes.
+            # The selector returns entity IDs, stored are the registry IDs of this entry's rooms
+            selected = set(user_input.get(CONF_PANEL_WRITE_ENTITIES) or [])
             return self.async_create_entry(
                 data={
                     CONF_STALE_THRESHOLD: int(user_input[CONF_STALE_THRESHOLD]),
-                    CONF_PANEL_WRITE_ENTITIES: list(user_input.get(CONF_PANEL_WRITE_ENTITIES) or []),
+                    CONF_PANEL_WRITE_ENTITIES: [
+                        room.id for room in self._climate_entries() if room.entity_id in selected
+                    ],
                 }
             )
 
         # self.config_entry is provided by OptionsFlow, entries without the option use the default
         # Stored values below the minimum are shown raised to the minimum
         threshold = stale_threshold_minutes(self.config_entry.options)
+        rooms = self._climate_entries()
+        # Registry IDs or, from an earlier version, entity IDs; others cannot block saving
+        stored = set(self.config_entry.options.get(CONF_PANEL_WRITE_ENTITIES) or [])
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema({
@@ -300,9 +308,23 @@ class ContromeOptionsFlow(config_entries.OptionsFlow):
                 # Empty by default: the panel may not write to any room
                 vol.Optional(
                     CONF_PANEL_WRITE_ENTITIES,
-                    default=list(self.config_entry.options.get(CONF_PANEL_WRITE_ENTITIES) or []),
+                    default=[room.entity_id for room in rooms if {room.id, room.entity_id} & stored],
                 ): EntitySelector(
-                    EntitySelectorConfig(domain="climate", integration=DOMAIN, multiple=True)
+                    EntitySelectorConfig(
+                        domain="climate",
+                        integration=DOMAIN,
+                        multiple=True,
+                        include_entities=[room.entity_id for room in rooms],
+                    )
                 ),
             }),
         )
+
+    def _climate_entries(self) -> list[er.RegistryEntry]:
+        """Return the enabled climate entities of this config entry."""
+        registry = er.async_get(self.hass)
+        return [
+            entry
+            for entry in er.async_entries_for_config_entry(registry, self.config_entry.entry_id)
+            if entry.domain == "climate" and entry.platform == DOMAIN and entry.disabled_by is None
+        ]

@@ -75,7 +75,7 @@
                 },
                 "data_description": {
                     "stale_threshold": "Minutes without a transmission after which a sensor counts as stale (minimum 5, maximum 1440, default 15).",
-                    "panel_write_entities": "Only these rooms can be raised temporarily in the dashboard panel, all others are read only. This only protects the panel: services, automations and other cards are not restricted, and it is no user permission system. Renaming an entity removes it from this list until it is selected again."
+                    "panel_write_entities": "Only these rooms can be raised temporarily in the dashboard panel, all others are read only. This only protects the panel: services, automations and other cards are not restricted, and it is no user permission system. Renaming an entity keeps it on this list."
                 }
             }
         }
@@ -206,6 +206,12 @@
         },
         "panel_entry_not_loaded": {
             "message": "The Controme integration of this room is not loaded. Nothing was sent."
+        },
+        "panel_room_unavailable": {
+            "message": "This room is currently not available. Nothing was sent."
+        },
+        "panel_unauthorized": {
+            "message": "Your Home Assistant user may not change this room. Nothing was sent."
         },
         "panel_write_not_allowed": {
             "message": "This room is not released for changes from the panel (see the Controme options). Nothing was sent."

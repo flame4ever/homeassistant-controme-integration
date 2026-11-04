@@ -10,7 +10,7 @@
 
 ### Notes
 - The allowlist of the panel **only protects the write path of the panel**. It does not protect against `climate.set_temperature`, `controme.*` services, automations, the developer tools or other cards, and it is no user permission system.
-- Writing only happens through the new WebSocket command, which checks the registry entry, the loaded config entry and the allowlist on the server and then calls `controme.set_temporary_temperature` for exactly one entity.
+- Writing only happens through the new WebSocket command, which checks the registry entry, the loaded config entry, the allowlist and that the room is available on the server and then calls `controme.set_temporary_temperature` for exactly one entity. The allowlist stores entity registry IDs; read-only users get "Unauthorized".
 - Elements without data are left out: no schedule values, weather, scenes, reset button or calendar. On relay systems the outputs are only 0/1.
 - Purely additive: existing entity IDs, unique IDs and values are unchanged, the snapshot test of the IDs still passes.
 

@@ -770,25 +770,29 @@ class PanelConnection:
 
 
 class RegistryEntry:
-    def __init__(self, platform, domain, config_entry_id):
-        self.platform, self.domain, self.config_entry_id = platform, domain, config_entry_id
+    def __init__(self, entity_id, platform, domain, config_entry_id, disabled_by=None):
+        self.entity_id, self.platform, self.domain = entity_id, platform, domain
+        self.config_entry_id, self.disabled_by = config_entry_id, disabled_by
+        self.id = f"uuid-{entity_id}"
 
 
 class PanelHass:
     """The registry, config entries and a mock of hass.services counting the calls."""
 
-    def __init__(self, write_entities=(), state=LOADED):
+    def __init__(self, write_entities=(), state=LOADED, room_state="heat"):
         self.calls = []
+        states = {} if room_state is None else {ROOM: type("State", (), {"state": room_state})()}
+        self.states = type("States", (), {"get": lambda _self, entity_id: states.get(entity_id)})()
         self.entry = type("Entry", (), {
             "entry_id": "entry1", "state": state,
             "data": {"api_url": BASE, "user": USER, "password": PASSWORD, "haus_id": "1"},
             "options": {"stale_threshold": 15, "panel_write_entities": list(write_entities)},
         })()
         self.entities = {
-            ROOM: RegistryEntry("controme", "climate", "entry1"),
-            OTHER_ROOM: RegistryEntry("controme", "climate", "entry1"),
-            FOREIGN: RegistryEntry("other", "climate", "entry2"),
-            ALIEN_SENSOR: RegistryEntry("controme", "sensor", "entry1"),
+            ROOM: RegistryEntry(ROOM, "controme", "climate", "entry1"),
+            OTHER_ROOM: RegistryEntry(OTHER_ROOM, "controme", "climate", "entry1"),
+            FOREIGN: RegistryEntry(FOREIGN, "other", "climate", "entry2"),
+            ALIEN_SENSOR: RegistryEntry(ALIEN_SENSOR, "controme", "sensor", "entry1"),
         }
         outer = self
 
@@ -808,8 +812,18 @@ class PanelHass:
 
 
 def install_registry(hass):
-    registry = type("Registry", (), {"async_get": lambda self, entity_id: hass.entities.get(entity_id)})()
-    sys.modules["homeassistant.helpers.entity_registry"].async_get = lambda _hass: registry
+    def lookup(_self, entity_id_or_uuid):
+        """Like EntityRegistry.async_get: an entity ID or a registry ID."""
+        for entry in hass.entities.values():
+            if entity_id_or_uuid in (entry.entity_id, entry.id):
+                return entry
+        return None
+
+    registry = type("Registry", (), {"async_get": lookup})()
+    module = sys.modules["homeassistant.helpers.entity_registry"]
+    module.async_get = lambda _hass: registry
+    module.async_entries_for_config_entry = lambda _registry, entry_id: [
+        entry for entry in hass.entities.values() if entry.config_entry_id == entry_id]
 
 
 def panel_write(hass, **fields):
@@ -898,9 +912,59 @@ def test_panel_commands_registered_in_async_setup():
         "controme/panel/config", SET_COMMAND]
 
 
+def test_panel_write_registry_id_and_legacy_entity_id():
+    # Stored registry ID, and an entity ID stored by an earlier version
+    for stored in (f"uuid-{ROOM}", ROOM):
+        hass = PanelHass([stored])
+        panel_write(hass, entity_id=ROOM, temperature=21.5, duration=30)
+        assert [call[2]["entity_id"] for call in hass.calls] == [ROOM], stored
+    # A rename keeps the registry ID on the list and writes to the new entity ID
+    hass = PanelHass([f"uuid-{ROOM}"])
+    renamed = "climate.controme_renamed"
+    hass.entities[ROOM].entity_id = renamed
+    hass.states = type("States", (), {"get": lambda _self, entity_id: object.__new__(
+        type("State", (), {"state": "heat"}))})()
+    panel_write(hass, entity_id=renamed, temperature=21.5, duration=30)
+    assert [call[2]["entity_id"] for call in hass.calls] == [renamed]
+
+
+def test_panel_write_reused_entity_id_not_allowed():
+    # The released room was removed, a new entity has its entity ID: other registry ID
+    hass = PanelHass([f"uuid-{ROOM}"])
+    hass.entities[ROOM].id = "uuid-new-entity"
+    err = raises(ha_stubs.ServiceValidationError, panel_write, hass,
+                 entity_id=ROOM, temperature=21.5, duration=30)
+    assert err.translation_key == "panel_write_not_allowed"
+    assert hass.calls == []
+
+
+def test_panel_write_room_unavailable_never_reports_success():
+    for room_state in ("unavailable", None):
+        hass = PanelHass([ROOM], room_state=room_state)
+        install_registry(hass)
+        handler = websocket.websocket_panel_set_temporary_temperature
+        connection = PanelConnection()
+        err = raises(ha_stubs.ServiceValidationError, asyncio.run, handler(
+            hass, connection, {"id": 7, "entity_id": ROOM, "temperature": 21.5, "duration": 30}))
+        assert err.translation_key == "panel_room_unavailable"
+        assert hass.calls == [] and connection.results == []
+
+
+def test_panel_config_returns_current_entity_ids_for_registry_ids():
+    hass = PanelHass([f"uuid-{ROOM}", f"uuid-{FOREIGN}", "uuid-gone"])
+    install_registry(hass)
+    connection = PanelConnection()
+    websocket.websocket_panel_config(hass, connection, {"id": 3, "type": "controme/panel/config"})
+    assert connection.results == [(3, {"write_entities": [ROOM]})]
+
+
 def options_flow(options, user_input):
     flow = config_flow.ContromeOptionsFlow()
-    flow.config_entry = type("Entry", (), {"options": options})()
+    hass = PanelHass()
+    install_registry(hass)
+    hass.entities["climate.disabled"] = RegistryEntry("climate.disabled", "controme", "climate", "entry1", "user")
+    flow.hass = hass
+    flow.config_entry = type("Entry", (), {"options": options, "entry_id": "entry1"})()
     flow.async_create_entry = lambda data: data
     flow.async_show_form = lambda **kwargs: kwargs
     return asyncio.run(flow.async_step_init(user_input))
@@ -910,10 +974,26 @@ def test_options_flow_allowlist():
     # Empty by default, the threshold stays an integer
     assert options_flow({}, {"stale_threshold": 20.0}) == {
         "stale_threshold": 20, "panel_write_entities": []}
-    assert options_flow({}, {"stale_threshold": 20, "panel_write_entities": [ROOM]}) == {
-        "stale_threshold": 20, "panel_write_entities": [ROOM]}
-    form = options_flow({"panel_write_entities": [ROOM]}, None)
-    assert "panel_write_entities" in form["data_schema"]
+    # Saved as registry IDs, only rooms of this entry
+    assert options_flow({}, {"stale_threshold": 20, "panel_write_entities": [ROOM, FOREIGN, "climate.gone"]}) == {
+        "stale_threshold": 20, "panel_write_entities": [f"uuid-{ROOM}"]}
+
+
+def test_options_flow_form_offers_only_this_entry_and_filters_default():
+    selectors = sys.modules["homeassistant.helpers.selector"]
+    captured = {}
+    original = selectors.EntitySelectorConfig
+    config_flow.EntitySelectorConfig = lambda **kwargs: captured.update(kwargs) or kwargs
+    try:
+        # Stale and foreign values are dropped; registry and legacy entity IDs are both honored
+        form = options_flow(
+            {"panel_write_entities": [f"uuid-{ROOM}", OTHER_ROOM, FOREIGN, "climate.gone", "uuid-gone"]}, None)
+    finally:
+        config_flow.EntitySelectorConfig = original
+    assert captured["include_entities"] == [ROOM, OTHER_ROOM]
+    assert captured["domain"] == "climate" and captured["multiple"] is True
+    key = next(key for key in form["data_schema"] if key == "panel_write_entities")
+    assert key.default == [ROOM, OTHER_ROOM]
 
 
 def run(namespace):
