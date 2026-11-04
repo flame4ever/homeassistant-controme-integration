@@ -22,6 +22,7 @@ Home Assistant integration for Controme heating systems. This integration allows
 - Transmission monitoring: shows when Controme last received sensor data and flags sensors that stopped transmitting
 - List of the Controme temperature scenes
 - Services for temporary temperatures, resetting them and single-room scenes
+- Dashboard panel with room cards, a detail view and a 24 hour time-lapse (see "Dashboard Panel")
 - Automatic updates every 60 seconds
 
 ## Installation
@@ -76,6 +77,7 @@ For each room, the integration creates:
 - Operation Mode
 - **Control Deviation** (`sensor.controme_<room>_control_deviation`, unit K, device class temperature difference): current temperature minus target temperature plus total offset, rounded to 0.01 K. Negative means too cold. Calculated from the room data without an extra request; only created for rooms with current and target temperature. A missing total offset counts as 0.
 - **Valve Position** (`sensor.controme_<room>_valve`, %, disabled by default): mean of the room's outputs from `/outs/`. The attribute `outputs` lists the single outputs (e.g. `{"6": 0, "7": 25}`). Only created for rooms with outputs. On relay systems the outputs are only 0 or 1, so the value is 0-1 "%" there; that is why the sensor is disabled by default.
+- **Output** (`sensor.controme_<room>_output_<key>`, %, disabled by default): one sensor per output of the room, for the history in the time-lapse of the dashboard panel.
 - **Further sensors** (`sensor.controme_<room>_sensor_<name>`, disabled by default): sensors of a room that are neither the room temperature sensor nor a return sensor, named after their Controme description, with the attributes `sensor_id` and `last_transmission`. Only sensors whose description clearly names humidity ("feuchte"/"humid", %) or temperature ("temp", °C) are created; all others are skipped (see the debug log), nothing is guessed. These sensors often only duplicate the existing humidity sensor of the room (e.g. "LuftFeuchte ..." sensors report the same value as the room humidity), which is why they are disabled by default.
 
 ### Transmission Monitoring (hub device)
@@ -96,6 +98,31 @@ The values are recalculated every minute, so a sensor keeps aging and the proble
 
 ### Hub Device Information
 If the Controme system reports its software date, branch and hardware via `/info/`, they are shown as software and hardware version of the hub device. Many firmwares report nothing there; then the device stays as it is. CPU load, temperature and uptime of the Controme system are not available through the API.
+
+## Dashboard Panel
+
+The integration adds a panel "Controme" to the Home Assistant sidebar (`/controme-dashboard`) for all users. It works without any configuration; everything is read only until rooms are released (see below). The panel makes no requests outside Home Assistant, it has no Controme logo or images, and the font is only the Source Sans of your system, otherwise the Home Assistant font. A switch at the top changes between **Experte** (all views) and **Kompakt** (only the room view with closed cards); the choice is stored per browser.
+
+- **Räume:** room cards with current and target temperature; the border color follows the current temperature.
+- **Räume PRO:** a temperature bar from 15 to 30 °C with current temperature (gray), target (black mark) and effective target (teal mark: target minus total offset), one valve bar per output (raw value in the tooltip) and the numbers with 2 decimals. Return temperatures are listed separately, because Controme does not assign them to an output.
+- **Zeitraffer:** the last 24 hours as a playable view of all rooms, with the mean valve opening of the house over time. The last point comes from the live states.
+
+### Data sources
+- Rooms, floors and icons: climate attributes `floor_id`, `floor_index`, `floor_name`, `room_id`, `room_icon` (read from `/rooms/`, at most every 10 minutes) and `outputs` (from `/outs/`). They are not written to the recorder database. A value that Controme does not report is left out, nothing is made up.
+- Numbers with 2 decimals: the sensors current temperature, target temperature and total offset.
+- Time-lapse: the 5 minute statistics of the recorder (`recorder/statistics_during_period`). Without the recorder the view says so and shows the current values, the other views keep working. Gaps stay open and are not interpolated.
+- Valve history: the sensors `sensor.controme_<room>_output_<key>` (one per output, **disabled by default**) if they are enabled, otherwise the room mean from `sensor.controme_<room>_valve` (disabled by default as well), otherwise there are no valve bars in the time-lapse. The panel enables nothing itself, and the history starts when you enable the sensors.
+- On relay systems the outputs are only 0 or 1, so a valve bar then looks almost empty. This cannot be told apart from a nearly closed valve; the raw value is in the tooltip.
+
+### Which rooms the panel may change
+Settings -> Devices & Services -> Controme -> Configure -> "Rooms the panel may change". The list is **empty by default**: all sliders are locked and show "Nur Anzeige".
+
+For a released room, the slider in the room view raises the target temporarily (from the current target up to +5 K, at most 30 °C, in steps of 0.5) for an explicit duration of 30 minutes to 3 hours. Releasing the slider or pressing Enter only opens a confirmation in the card; **only "Bestätigen" sends something**. The panel then shows "wird übernommen" until Controme reports the value or for at most 30 seconds. The value is sent through the WebSocket command `controme/panel/set_temporary_temperature`, which checks on the server that the entity is a Controme climate entity, that its config entry is loaded and that it is on the list of exactly this entry, and only then calls `controme.set_temporary_temperature` for this one entity. After renaming an entity it is no longer on the list until you select it again.
+
+**What this list does not protect:** it **only** protects the write path of this panel. It does not protect against `climate.set_temperature`, the `controme.*` services, automations, the developer tools or other Home Assistant cards, and it is no user permission system: every user who can open the panel can change the released rooms.
+
+### Left out on purpose
+Elements without data behind them do not exist in the panel: no "then" value or switching points from the schedule, no day/night display, no weather, no scene or reset buttons, no setting of the permanent target temperature, no calendar, no heating system or mode pages.
 
 ## Services
 
@@ -173,6 +200,7 @@ data:
 - Further room sensors are only created if their description clearly names humidity or temperature. Other sensor types (e.g. of a room controller or a wireless thermometer) are not created.
 - The total offset keeps the unit °C (with the temperature device class) for compatibility; for Fahrenheit users the converted value of this difference is not meaningful. The control deviation uses K with the device class for temperature differences, so Home Assistant converts it correctly as a difference.
 - Floors without rooms and rooms without their own ID are shown, but neither a target temperature nor a temporary temperature can be set for them.
+- The allowlist of the dashboard panel only protects the panel itself, see "Which rooms the panel may change".
 - The transmission monitoring entities use the haus_id in their IDs as well (e.g. `1_transmission_problem`), so they are affected by the same haus_id limitation.
 
 ## Support

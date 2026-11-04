@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### New Features
+- **Dashboard Panel**: New panel "Controme" in the sidebar (`/controme-dashboard`, for all users) with the views Räume, Räume PRO and Zeitraffer and a switch Kompakt/Experte, light and dark, from 375 px width. A single JavaScript file without dependencies or external requests.
+- **Temporary raise from the panel**: For rooms released in the options the slider raises the target temporarily (up to +5 K, at most 30 °C, 30 minutes to 3 hours). Releasing the slider only opens a confirmation, only "Bestätigen" sends. Empty by default, so everything is read only.
+- **Output sensors**: One sensor per room output (`sensor.controme_<room>_output_<key>`, disabled by default), used for the valve history of the time-lapse.
+- **Climate attributes**: `floor_id`, `floor_index`, `floor_name`, `room_id`, `room_icon` (from `/rooms/`, at most every 10 minutes) and `outputs`, all excluded from the recorder.
+
+### Notes
+- The allowlist of the panel **only protects the write path of the panel**. It does not protect against `climate.set_temperature`, `controme.*` services, automations, the developer tools or other cards, and it is no user permission system.
+- Writing only happens through the new WebSocket command, which checks the registry entry, the loaded config entry and the allowlist on the server and then calls `controme.set_temporary_temperature` for exactly one entity.
+- Elements without data are left out: no schedule values, weather, scenes, reset button or calendar. On relay systems the outputs are only 0/1.
+- Purely additive: existing entity IDs, unique IDs and values are unchanged, the snapshot test of the IDs still passes.
+
+### Under the Hood
+- Manifest: dependencies `http` and `websocket_api`, after_dependencies `panel_custom`. Version unchanged, cache busting via the hash of the panel file.
+- Offline tests: Python for the attributes, output sensors, write command and registration; `tests/frontend/panel.test.mjs` (`node --test`) for the panel logic; `tests/panel_preview.html` as an offline preview with a mock Home Assistant.
+
 ## 2.4.0 (2026-11-01)
 
 ### New Features
