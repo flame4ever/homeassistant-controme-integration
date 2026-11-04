@@ -265,6 +265,13 @@ const TEXTS = {
     unavailable: "Nicht verfügbar",
     unavailableHint: "Controme meldet für diesen Raum gerade keine Daten.",
     floorFallback: "Räume",
+    soll: "Soll",
+    offset: "Offset",
+    effective: "Effektives Ziel (Soll − Offset)",
+    actual: "Ist",
+    deviation: "Regelabweichung",
+    output: "Ausgang",
+    returnFlow: "Rücklauf",
     raise: "Kurz wärmer",
     readOnly: "Nur Anzeige",
     readOnlyHint: "Dieser Raum ist im Panel nicht freigegeben.",
@@ -304,6 +311,13 @@ const TEXTS = {
     unavailable: "Unavailable",
     unavailableHint: "Controme currently reports no data for this room.",
     floorFallback: "Rooms",
+    soll: "Target",
+    offset: "Offset",
+    effective: "Effective target (target − offset)",
+    actual: "Current",
+    deviation: "Control deviation",
+    output: "Output",
+    returnFlow: "Return",
     raise: "Briefly warmer",
     readOnly: "Read only",
     readOnlyHint: "This room is not released for the panel.",
@@ -377,6 +391,12 @@ const ROOM_ICON_COLORS = {
 const roomIconTile = (room) => {
   const name = ROOM_ICONS[room.icon] ?? "homeThermometer";
   return `<span class="tile" style="color:${ROOM_ICON_COLORS[name]}">${icon(name)}</span>`;
+};
+
+/** Bars use the decimal separator of the language, the number columns always a point. */
+const formatComma = (value, digits, language) => {
+  const text = value.toFixed(digits);
+  return String(language ?? "").toLowerCase().startsWith("de") ? text.replace(".", ",") : text;
 };
 
 const degrees = (value, digits = 1) => (isNumber(value) ? `${value.toFixed(digits)}°` : "");
@@ -766,6 +786,8 @@ const ROOMS_CSS = `
   touch-action: none;
   cursor: grab;
 }
+.slider-handle:focus { outline: none; }
+.slider-handle:focus-visible::before { outline: 2px solid var(--accent); outline-offset: 2px; }
 .slider-handle::before {
   content: "";
   position: absolute;
@@ -823,9 +845,103 @@ const ROOMS_CSS = `
 }
 `;
 
+const PRO_CSS = `
+.page-pro { max-width: 1248px; margin: 0 auto; padding: 17px 24px 40px; }
+.page-pro .floor + .floor { margin-top: 32px; }
+.pro-list { display: flex; flex-direction: column; gap: 8px; margin-top: 11px; }
+.pro-card {
+  display: grid;
+  grid-template-columns: minmax(0, 836px) minmax(0, 1fr);
+  min-height: 198px;
+  padding: 29px 40px 20px 40px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.pro-head { display: flex; align-items: center; height: 30px; }
+.pro-head .tile { flex: 0 0 30px; width: 30px; height: 30px; padding: 5px; border-radius: 7px; }
+.pro-name { min-width: 0; padding-left: 18px; font-size: 18px; color: var(--nav); overflow-wrap: anywhere; }
+.pro-bar-wrap { position: relative; height: 6px; margin-top: 26px; }
+.pro-bar {
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--bar-line);
+  border-radius: 3px;
+  background: var(--surface);
+}
+.pro-fill { position: absolute; inset: 0 auto 0 0; border-radius: 3px; background: var(--bar); }
+.pro-band {
+  position: absolute;
+  top: -3px;
+  height: 12px;
+  background: var(--band);
+  border-top: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.pro-dots { position: absolute; top: 2px; border-top: 2px dotted var(--accent); }
+.pro-soll { position: absolute; top: -8px; width: 2px; height: 22px; margin-left: -1px; background: var(--soll); }
+.pro-marker { position: absolute; top: -8px; width: 2px; height: 22px; margin-left: -1px; background: var(--accent); }
+.pro-marker::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  left: 2px;
+  width: 7px;
+  height: 7px;
+  border-left: 1.5px solid var(--accent);
+  border-bottom: 1.5px solid var(--accent);
+  transform: rotate(45deg);
+}
+.pro-marker-label {
+  position: absolute;
+  top: -24px;
+  transform: translateX(-50%);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.pro-valves { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 51px; }
+.pro-valve {
+  width: 97px;
+  height: 5px;
+  border: 1px solid var(--heat);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.pro-valve-fill { height: 100%; background: var(--heat); }
+.pro-returns { margin: 14px 0 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 2px 18px; font-size: 12px; color: var(--text-2); }
+.pro-returns b { font-weight: 600; color: var(--text); }
+.pro-numbers {
+  align-self: start;
+  display: grid;
+  grid-template-columns: 60px 40px 60px;
+  grid-auto-rows: 44px;
+  justify-content: end;
+  align-items: center;
+  margin: -6px 28px 0 0;
+  padding-top: 0;
+  font-size: 17px;
+  text-align: center;
+}
+.pro-soll-value { color: var(--text-2); }
+.pro-sep { color: var(--text-3); font-size: 13px; }
+.pro-offset-sign { color: var(--accent); }
+.pro-offset-value { color: var(--accent-text); font-weight: 600; }
+.pro-effective { font-weight: 600; }
+.pro-actual { font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+@container (max-width: 1100px) {
+  .pro-card { grid-template-columns: minmax(0, 1fr); padding: 20px 16px; }
+  .pro-numbers { justify-content: start; margin: 12px 0 0; }
+  .pro-bar-wrap { margin-top: 34px; }
+  .pro-valves { margin-top: 30px; }
+  .page-pro { padding: 8px 16px 32px; }
+}
+`;
+
 // -- view css --
 
-const STYLE = BASE_CSS + ROOMS_CSS; // -- style list --
+const STYLE = BASE_CSS + ROOMS_CSS + PRO_CSS; // -- style list --
 
 const Base = globalThis.HTMLElement ?? class {};
 
@@ -1110,6 +1226,8 @@ export class ContromePanel extends Base {
     switch (view) {
       case VIEW_ROOMS:
         return this._renderRooms(floors);
+      case VIEW_PRO:
+        return this._renderPro(floors);
       // -- view switch --
       default:
         return `<div class="empty">${escapeHtml(this._texts()[view])} (${floors.length})</div>`;
@@ -1385,6 +1503,113 @@ export class ContromePanel extends Base {
         this._pendingTimers.delete(entityId);
       }
     }
+  }
+
+  _renderPro(floors) {
+    const sections = floors
+      .map((floor) => {
+        const closed = this._closedFloors.has(floor.key);
+        const cards = closed ? "" : `<div class="pro-list">${floor.rooms.map((room) => this._proCard(room)).join("")}</div>`;
+        return `<section class="floor">${this._floorHead(floor)}${cards}</section>`;
+      })
+      .join("");
+    return `<div class="page-pro">${sections}</div>`;
+  }
+
+  _proCard(room) {
+    const texts = this._texts();
+    const hass = this._hass;
+    const current = stateNumber(hass, room.sensors.current) ?? (room.available ? room.current : null);
+    const target = stateNumber(hass, room.sensors.target) ?? (room.available ? room.target : null);
+    const offset = stateNumber(hass, room.sensors.total_offset);
+    const effective = effectiveTarget(target, offset);
+    const deviation = stateNumber(hass, room.sensors.control_deviation);
+    return `<article class="pro-card">
+      <div>
+        <div class="pro-head">${roomIconTile(room)}<span class="pro-name">${escapeHtml(room.name)}</span></div>
+        ${this._proBar(current, target, effective)}
+        ${this._proValves(room)}
+        ${this._proReturns(room)}
+      </div>
+      <div class="pro-numbers">${this._proNumbers(current, target, offset, effective, deviation)}</div>
+    </article>`;
+  }
+
+  _proBar(current, target, effective) {
+    const texts = this._texts();
+    const position = (value) => scalePercent(value).toFixed(3);
+    const parts = [];
+    if (isNumber(current)) {
+      parts.push(`<div class="pro-fill" style="width:${position(current)}%" title="${escapeHtml(texts.actual)}: ${formatComma(current, 2, this._hass.language)}°"></div>`);
+    }
+    if (isNumber(effective) && isNumber(target)) {
+      const low = Math.min(scalePercent(effective), scalePercent(target));
+      const high = Math.max(scalePercent(effective), scalePercent(target));
+      parts.push(`<div class="pro-band" style="left:${low.toFixed(3)}%;width:${(high - low).toFixed(3)}%"></div>`);
+      if (isNumber(current) && current < effective) {
+        const start = scalePercent(current);
+        parts.push(`<div class="pro-dots" style="left:${start.toFixed(3)}%;width:${(scalePercent(effective) - start).toFixed(3)}%"></div>`);
+      }
+      const label = `${formatComma(effective, 1, this._hass.language)}°`;
+      parts.push(`<div class="pro-marker" style="left:${position(effective)}%" title="${escapeHtml(texts.effective)}"></div>`);
+      parts.push(`<div class="pro-marker-label" style="left:${position(effective)}%">${label}</div>`);
+    }
+    if (isNumber(target)) {
+      parts.push(`<div class="pro-soll" style="left:${position(target)}%" title="${escapeHtml(texts.soll)}: ${formatComma(target, 2, this._hass.language)}°"></div>`);
+    }
+    return `<div class="pro-bar-wrap"><div class="pro-bar"></div>${parts.join("")}</div>`;
+  }
+
+  _proValves(room) {
+    if (!room.outputs) return "";
+    const texts = this._texts();
+    const bars = Object.entries(room.outputs)
+      .map(([key, raw]) => {
+        const value = toNumber(raw);
+        const width = value === null ? 0 : Math.min(100, Math.max(0, value));
+        return `<div class="pro-valve" title="${escapeHtml(texts.output)} ${escapeHtml(key)}: ${escapeHtml(raw)}"><div class="pro-valve-fill" style="width:${width}%"></div></div>`;
+      })
+      .join("");
+    return `<div class="pro-valves">${bars}</div>`;
+  }
+
+  /** Return temperatures are their own list, Controme does not assign them to an output. */
+  _proReturns(room) {
+    const items = room.returns
+      .map((entityId) => {
+        const value = stateNumber(this._hass, entityId);
+        if (value === null) return "";
+        const friendly = this._hass.states[entityId]?.attributes?.friendly_name ?? "";
+        const name = friendly.startsWith(`${room.name} `) ? friendly.slice(room.name.length + 1) : friendly;
+        return `<li>${escapeHtml(name || this._texts().returnFlow)} <b>${value.toFixed(2)}°</b></li>`;
+      })
+      .join("");
+    return items ? `<ul class="pro-returns">${items}</ul>` : "";
+  }
+
+  _proNumbers(current, target, offset, effective, deviation) {
+    const texts = this._texts();
+    const padded = (value) => value.toFixed(2).padStart(5, "0");
+    const rows = [];
+    if (isNumber(target)) {
+      rows.push(`<span class="pro-soll-value" title="${escapeHtml(texts.soll)}">${target.toFixed(2)}</span>`);
+      if (isNumber(offset)) {
+        rows.push(`<span class="pro-sep pro-offset-sign">${offset < 0 ? "+" : "−"}</span>`);
+        rows.push(`<span class="pro-offset-value" title="${escapeHtml(texts.offset)}">${padded(Math.abs(offset))}</span>`);
+      } else {
+        rows.push("<span></span><span></span>");
+      }
+    }
+    if (isNumber(effective) || isNumber(current)) {
+      const deviationText = isNumber(deviation) ? ` · ${texts.deviation}: ${deviation.toFixed(2)} K` : "";
+      const comparison = isNumber(effective) && isNumber(current)
+        ? effective > current ? "&gt;" : effective < current ? "&lt;" : "="
+        : "";
+      rows.push(isNumber(effective) ? `<span class="pro-effective" title="${escapeHtml(texts.effective)}">${effective.toFixed(2)}</span>` : "<span></span>");
+      rows.push(`<span class="pro-sep">${comparison}</span>`);
+      rows.push(isNumber(current) ? `<span class="pro-actual" title="${escapeHtml(texts.actual + deviationText)}">${current.toFixed(2)}</span>` : "<span></span>");
+    }
+    return rows.join("");
   }
 
   // -- methods --

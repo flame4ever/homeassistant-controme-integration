@@ -238,9 +238,14 @@ if (params.get("mode") === "compact") {
 panel.narrow = window.innerWidth < 768 && params.get("narrow") !== "0";
 panel.route = { prefix: "/controme-dashboard", path: `/${segments[view] ?? "raeume"}` };
 panel.panel = { url_path: "controme-dashboard" };
-panel.hass = hass;
 // The panel reads the stored mode when it is created
 panel._mode = params.get("mode") === "compact" ? "compact" : "expert";
+panel.hass = hass;
+if (params.get("frame") !== null) {
+  // The history is loaded asynchronously, wait for it before jumping to the frame
+  const jump = () => (panel._history?.state === "loading" ? setTimeout(jump, 20) : panel._setFrame(Number(params.get("frame"))));
+  setTimeout(jump, 50);
+}
 window.__panel = panel;
 window.__hass = hass;
 window.__ContromePanel = ContromePanel;
