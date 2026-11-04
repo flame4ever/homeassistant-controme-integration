@@ -24,6 +24,12 @@ export const TEMP_STEP = 0.5;
 export const DURATIONS = [30, 60, 120, 180];
 export const DEFAULT_DURATION = 120;
 export const PENDING_TIMEOUT_MS = 30000;
+// Time-lapse: 24 hours of 5 minute statistics plus the live state as the last frame
+export const SLOT_MS = 5 * 60 * 1000;
+export const SLOTS = 288;
+export const FRAMES = SLOTS + 1;
+const PLAY_DURATION_MS = 30000;
+const HISTORY_MAX_AGE_MS = 5 * 60 * 1000;
 
 // Border color of a room card by its current temperature
 export const FRAME_STOPS = [
@@ -169,6 +175,74 @@ export function writeReducer(state, event, context) {
   }
 }
 
+/** Put statistic rows { start, mean } into the slots of the window, gaps stay null. */
+export function statisticsToSlots(rows, windowStart) {
+  const slots = new Array(FRAMES).fill(null);
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const start = typeof row.start === "string" ? Date.parse(row.start) : row.start;
+    const index = Math.floor((start - windowStart) / SLOT_MS);
+    if (index >= 0 && index < SLOTS && isNumber(row.mean)) slots[index] = row.mean;
+  }
+  return slots;
+}
+
+/** The mean of the given values per frame, null where none of them has a value. */
+export function meanPerFrame(seriesList) {
+  const result = new Array(FRAMES).fill(null);
+  for (let frame = 0; frame < FRAMES; frame += 1) {
+    let sum = 0;
+    let count = 0;
+    for (const series of seriesList) {
+      const value = series[frame];
+      if (isNumber(value)) {
+        sum += value;
+        count += 1;
+      }
+    }
+    if (count) result[frame] = sum / count;
+  }
+  return result;
+}
+
+/** SVG paths of the house area on a 288 x 100 canvas: gaps stay open, nothing is interpolated. */
+export function areaPaths(values) {
+  const clampPercent = (value) => Math.min(100, Math.max(0, value));
+  const fills = [];
+  const lines = [];
+  let segment = [];
+  const flush = () => {
+    if (segment.length > 1) {
+      const points = segment.map(([x, y]) => `${x} ${y.toFixed(1)}`).join("L");
+      lines.push(`M${points}`);
+      fills.push(`M${segment[0][0]} 100L${points}L${segment[segment.length - 1][0]} 100Z`);
+    }
+    segment = [];
+  };
+  values.forEach((value, index) => {
+    if (isNumber(value)) segment.push([index, 100 - clampPercent(value)]);
+    else flush();
+  });
+  flush();
+  return { fill: fills.join(""), line: lines.join("") };
+}
+
+/** Axis labels of the window: every 6 hours local time, a new day shows its weekday. */
+export function axisTicks(windowStart, formatDay, formatHour) {
+  const ticks = [];
+  const first = new Date(windowStart);
+  first.setMinutes(0, 0, 0);
+  for (let hour = 0; hour <= 25; hour += 1) {
+    const time = new Date(first.getTime() + hour * 3600000);
+    if (time.getTime() <= windowStart || time.getTime() >= windowStart + SLOTS * SLOT_MS) continue;
+    if (time.getHours() % 6 !== 0) continue;
+    ticks.push({
+      percent: ((time.getTime() - windowStart) / (SLOTS * SLOT_MS)) * 100,
+      label: time.getHours() === 0 ? formatDay(time) : formatHour(time),
+    });
+  }
+  return ticks;
+}
+
 const UNUSABLE = new Set(["unavailable", "unknown"]);
 
 /** The number of an entity state, null if it is unavailable or none. */
@@ -265,6 +339,18 @@ const TEXTS = {
     unavailable: "Nicht verfügbar",
     unavailableHint: "Controme meldet für diesen Raum gerade keine Daten.",
     floorFallback: "Räume",
+    timelapseSubtitle: (count) => `Was im Haus in den letzten 24 Stunden passiert ist · ${count} Räume`,
+    toRoomList: "Zur Raumliste",
+    legendActual: "Ist-Temperatur",
+    legendTarget: "Soll",
+    legendValvesOutput: "Ventilöffnung je Heizkreis",
+    legendValvesRoom: "Ventilöffnung je Raum",
+    play: "Abspielen",
+    pause: "Pause",
+    position: "Zeitpunkt",
+    valvesHint: "Ventilsensoren in HA aktivieren, die Historie beginnt ab dann.",
+    historyMissing: "Der Verlauf ist nicht verfügbar (Recorder nicht aktiv oder keine Antwort). Die Karten zeigen die aktuellen Werte.",
+    historyLoading: "Verlauf wird geladen …",
     soll: "Soll",
     offset: "Offset",
     effective: "Effektives Ziel (Soll − Offset)",
@@ -311,6 +397,18 @@ const TEXTS = {
     unavailable: "Unavailable",
     unavailableHint: "Controme currently reports no data for this room.",
     floorFallback: "Rooms",
+    timelapseSubtitle: (count) => `What happened in the house in the last 24 hours · ${count} rooms`,
+    toRoomList: "To the room list",
+    legendActual: "Current temperature",
+    legendTarget: "Target",
+    legendValvesOutput: "Valve opening per circuit",
+    legendValvesRoom: "Valve opening per room",
+    play: "Play",
+    pause: "Pause",
+    position: "Point in time",
+    valvesHint: "Enable the valve sensors in HA, the history starts from then on.",
+    historyMissing: "The history is not available (recorder not active or no answer). The cards show the current values.",
+    historyLoading: "Loading history …",
     soll: "Target",
     offset: "Offset",
     effective: "Effective target (target − offset)",
@@ -939,9 +1037,131 @@ const PRO_CSS = `
 }
 `;
 
+const TIMELAPSE_CSS = `
+.page-timelapse { max-width: 1416px; margin: 0 auto; padding: 49px 24px 40px; }
+.tl-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
+.tl-title { margin: 0; font-size: 20px; font-weight: 600; line-height: 28px; color: var(--text); }
+.tl-subtitle { margin-top: 6px; font-size: 13px; color: var(--text-2); }
+.tl-link { flex: 0 0 auto; color: var(--accent-text); font-size: 13px; font-weight: 600; }
+.player {
+  display: flex;
+  align-items: center;
+  height: 81px;
+  margin-top: 13px;
+  padding: 0 14px 0 8px;
+  border: 1px solid #b8d4d2;
+  border-radius: 12px;
+  background: var(--surface);
+}
+:host([dark]) .player { border-color: #2b5a5f; }
+.play-button {
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+  padding: 10px;
+  border-radius: 50%;
+  background: var(--accent-dark);
+  color: #ffffff;
+}
+.player-time {
+  flex: 0 0 192px;
+  padding-left: 12px;
+  color: var(--accent-dark);
+  font-size: 17px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.player-chart { position: relative; flex: 1 1 auto; min-width: 0; height: 70px; }
+.tl-area { position: absolute; inset: 15px 0 auto; height: 23px; }
+.tl-area svg { fill: #fad2e5; overflow: visible; }
+.tl-area .tl-area-line { fill: none; stroke: #eaa6c2; stroke-width: 1; vector-effect: non-scaling-stroke; }
+:host([dark]) .tl-area svg { fill: #5a2340; }
+.tl-progress {
+  position: absolute;
+  inset: 40px 0 auto;
+  height: 16px;
+  margin-top: -5px;
+  cursor: pointer;
+  touch-action: none;
+}
+.tl-progress::before {
+  content: "";
+  position: absolute;
+  inset: 5px 0 auto;
+  height: 6px;
+  border-radius: 3px;
+  background: #e8e5eb;
+}
+:host([dark]) .tl-progress::before { background: var(--track); }
+.tl-progress-fill {
+  position: absolute;
+  top: 5px;
+  left: 0;
+  height: 6px;
+  border-radius: 3px;
+  background: #009ab1;
+}
+.tl-progress-handle {
+  position: absolute;
+  top: 0;
+  width: 16px;
+  height: 16px;
+  margin-left: -8px;
+  border: 2px solid #007f92;
+  border-radius: 50%;
+  background: #ffffff;
+}
+.tl-axis { position: absolute; inset: 52px 0 auto; height: 14px; }
+.tl-axis span { position: absolute; transform: translateX(-50%); font-size: 10px; color: var(--text-3); white-space: nowrap; }
+.tl-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; margin-top: 9px; font-size: 11px; color: var(--text-2); }
+.tl-legend span { display: flex; align-items: center; gap: 5px; }
+.legend-actual { width: 18px; height: 5px; border-radius: 3px; background: #4fb8c5; }
+.legend-target { width: 2px; height: 11px; background: var(--soll); }
+.legend-valve { width: 6px; height: 12px; border: 1px solid var(--heat); border-radius: 2px; background: linear-gradient(0deg, var(--heat) 60%, transparent 60%); }
+.tl-message { margin-top: 10px; padding: 8px 12px; border-radius: 8px; background: var(--nav-active-bg); color: var(--text); font-size: 13px; }
+.tl-floor-label {
+  margin: 15px 0 9px 2px;
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  color: #9c9c9e;
+}
+.tl-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.tl-card {
+  display: flex;
+  height: 65px;
+  padding: 8px 11px 0 11px;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(26, 30, 31, 0.05);
+}
+.tl-card-main { position: relative; flex: 1 1 auto; min-width: 0; }
+.tl-card-name { font-size: 13px; font-weight: 600; color: var(--nav); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tl-bar { position: absolute; inset: auto 0 9px; height: 6px; border: 1px solid var(--bar-line); border-radius: 3px; background: var(--surface); }
+.tl-bar-fill { position: absolute; inset: auto auto 9px 0; height: 6px; border-radius: 3px; background: var(--bar); }
+.tl-bar-soll { position: absolute; bottom: 3px; width: 2px; height: 18px; margin-left: -1px; background: var(--soll); }
+.tl-bar-value { position: absolute; bottom: 24px; font-size: 11px; color: var(--text); white-space: nowrap; transform: translateX(-50%); }
+.tl-bar-value.at-start { transform: none; }
+.tl-valves { flex: 0 0 auto; display: flex; gap: 1px; margin-left: 10px; height: 44px; margin-top: 2px; }
+.tl-valve { position: relative; width: 10px; height: 44px; border: 1px solid var(--heat); border-radius: 3px; overflow: hidden; background: var(--surface); }
+.tl-valve-fill { position: absolute; inset: auto 0 0; background: var(--heat); }
+@container (max-width: 1100px) {
+  .tl-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .page-timelapse { padding: 24px 16px 32px; }
+}
+@container (max-width: 639px) {
+  .tl-grid { grid-template-columns: minmax(0, 1fr); }
+  .player { height: auto; flex-wrap: wrap; padding: 10px; }
+  .player-time { flex: 1 1 auto; }
+  .player-chart { flex: 1 1 100%; margin-top: 8px; }
+  .tl-head { flex-direction: column; align-items: flex-start; gap: 4px; }
+}
+`;
+
 // -- view css --
 
-const STYLE = BASE_CSS + ROOMS_CSS + PRO_CSS; // -- style list --
+const STYLE = BASE_CSS + ROOMS_CSS + PRO_CSS + TIMELAPSE_CSS;
 
 const Base = globalThis.HTMLElement ?? class {};
 
@@ -968,6 +1188,12 @@ export class ContromePanel extends Base {
     this._busy = false;
     this._configLoading = false;
     this._closedFloors = new Set();
+    this._history = null;
+    this._historyToken = 0;
+    this._frameIndex = FRAMES - 1;
+    this._playing = false;
+    this._playFrame = null;
+    this._scrubPointer = null;
     this.attachShadow({ mode: "open" });
     const style = document.createElement("style");
     style.textContent = STYLE;
@@ -1037,6 +1263,7 @@ export class ContromePanel extends Base {
     this._drag = null;
     for (const timer of this._pendingTimers.values()) clearTimeout(timer);
     this._pendingTimers.clear();
+    this._stopPlayback();
     // A waiting confirmation is forgotten, a pending value is shown again by the state
     this._write.clear();
   }
@@ -1098,6 +1325,8 @@ export class ContromePanel extends Base {
 
   _setView(view) {
     this._view = view;
+    // Leaving the time-lapse stops the playback
+    this._stopPlayback();
   }
 
   _navigate(view) {
@@ -1228,7 +1457,8 @@ export class ContromePanel extends Base {
         return this._renderRooms(floors);
       case VIEW_PRO:
         return this._renderPro(floors);
-      // -- view switch --
+      case VIEW_TIMELAPSE:
+        return this._renderTimelapse(floors);
       default:
         return `<div class="empty">${escapeHtml(this._texts()[view])} (${floors.length})</div>`;
     }
@@ -1243,6 +1473,7 @@ export class ContromePanel extends Base {
     if (!target) return;
     switch (target.dataset.action) {
       case "navigate":
+        event.preventDefault();
         this._navigate(target.dataset.view);
         break;
       case "mode":
@@ -1276,7 +1507,9 @@ export class ContromePanel extends Base {
         this._dispatchWrite(target.dataset.room, { type: "cancel" });
         this._render();
         break;
-      // -- click actions --
+      case "play":
+        this._togglePlayback();
+        break;
       default:
         break;
     }
@@ -1612,11 +1845,238 @@ export class ContromePanel extends Base {
     return rows.join("");
   }
 
-  // -- methods --
+  /** The entity IDs of the time-lapse per room: valve series from the output sensors, else the mean. */
+  _historySources(rooms) {
+    const sources = new Map();
+    for (const room of rooms) {
+      let valves = [];
+      let kind = null;
+      if (room.outputSensors.length) {
+        valves = room.outputSensors;
+        kind = "output";
+      } else if (room.sensors.valve) {
+        valves = [room.sensors.valve];
+        kind = "room";
+      }
+      sources.set(room.key, { current: room.sensors.current, target: room.sensors.target, valves, kind });
+    }
+    return sources;
+  }
+
+  /** Load the history once per visit; it stays in memory while the view is open. */
+  async _loadHistory(rooms) {
+    const token = (this._historyToken += 1);
+    const windowEnd = Date.now();
+    const windowStart = windowEnd - SLOTS * SLOT_MS;
+    const sources = this._historySources(rooms);
+    const ids = new Set();
+    for (const source of sources.values()) {
+      for (const id of [source.current, source.target, ...source.valves]) if (id) ids.add(id);
+    }
+    this._history = { state: "loading", loadedAt: windowEnd, windowStart, windowEnd, sources, series: new Map() };
+    this._frameIndex = FRAMES - 1;
+    let state = "ready";
+    const series = new Map();
+    try {
+      const answer = ids.size
+        ? await this._hass.callWS({
+            type: "recorder/statistics_during_period",
+            start_time: new Date(windowStart).toISOString(),
+            end_time: new Date(windowEnd).toISOString(),
+            statistic_ids: [...ids],
+            period: "5minute",
+            types: ["mean"],
+          })
+        : {};
+      for (const id of ids) series.set(id, statisticsToSlots(answer?.[id], windowStart));
+    } catch (_err) {
+      state = "error";
+    }
+    if (token !== this._historyToken || !this._history) return;
+    this._history = { ...this._history, state, series };
+    this._queueRender();
+  }
+
+  _valueAt(entityId, frame) {
+    if (!entityId) return null;
+    // The last frame is the live state, the statistics lag 5-10 minutes behind
+    if (frame >= FRAMES - 1) return stateNumber(this._hass, entityId);
+    return this._history?.series.get(entityId)?.[frame] ?? null;
+  }
+
+  _togglePlayback() {
+    if (this._playing) {
+      this._stopPlayback();
+      this._render();
+      return;
+    }
+    if (this._frameIndex >= FRAMES - 1) this._frameIndex = 0;
+    this._playing = true;
+    let last = performance.now();
+    let position = this._frameIndex;
+    const tick = (now) => {
+      if (!this._playing) return;
+      position += ((now - last) / PLAY_DURATION_MS) * SLOTS;
+      last = now;
+      if (position >= FRAMES - 1) {
+        this._frameIndex = FRAMES - 1;
+        this._stopPlayback();
+        this._render();
+        return;
+      }
+      if (Math.floor(position) !== this._frameIndex) {
+        this._frameIndex = Math.floor(position);
+        this._render();
+      }
+      this._playFrame = requestAnimationFrame(tick);
+    };
+    this._playFrame = requestAnimationFrame(tick);
+    this._render();
+  }
+
+  _stopPlayback() {
+    this._playing = false;
+    if (this._playFrame !== null) cancelAnimationFrame(this._playFrame);
+    this._playFrame = null;
+  }
+
+  _setFrame(frame) {
+    this._frameIndex = Math.min(FRAMES - 1, Math.max(0, frame));
+    this._render();
+  }
+
+  _scrubTo(event, element) {
+    const rect = element.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    this._setFrame(Math.round(((event.clientX - rect.left) / rect.width) * (FRAMES - 1)));
+  }
+
+  _frameLabel(time) {
+    const language = String(this._hass.language ?? "en");
+    const date = new Date(time);
+    const weekday = new Intl.DateTimeFormat(language, { weekday: "short" }).format(date).replace(".", "");
+    const pad = (value) => String(value).padStart(2, "0");
+    const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    return language.toLowerCase().startsWith("de")
+      ? `${weekday} ${pad(date.getDate())}.${pad(date.getMonth() + 1)}. ${clock}`
+      : `${weekday} ${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${clock}`;
+  }
+
+  _renderTimelapse(floors) {
+    const texts = this._texts();
+    const rooms = floors.flatMap((floor) => floor.rooms);
+    const stale = !this._history || Date.now() - this._history.loadedAt > HISTORY_MAX_AGE_MS;
+    if (stale && !this._playing) this._loadHistory(rooms);
+    const history = this._history;
+    const frame = this._frameIndex;
+    const percent = (frame / (FRAMES - 1)) * 100;
+    const time = history.windowStart + frame * SLOT_MS;
+    const roomMeans = [...history.sources.values()]
+      .filter((source) => source.valves.length)
+      .map((source) => meanPerFrame(source.valves.map((id) => this._valveSeries(id))));
+    const area = areaPaths(meanPerFrame(roomMeans));
+    const kinds = [...history.sources.values()].map((source) => source.kind).filter(Boolean);
+    const hasValveData = kinds.length > 0;
+    const anyOutputs = rooms.some((room) => room.outputs);
+    const language = String(this._hass.language ?? "en");
+    const pad = (value) => String(value).padStart(2, "0");
+    const ticks = axisTicks(
+      history.windowStart,
+      (date) => new Intl.DateTimeFormat(language, { weekday: "short" }).format(date).replace(".", ""),
+      (date) => `${pad(date.getHours())}:00`
+    );
+    const messages = [];
+    if (history.state === "error") messages.push(texts.historyMissing);
+    else if (history.state === "loading") messages.push(texts.historyLoading);
+    else if (!hasValveData && anyOutputs) messages.push(texts.valvesHint);
+    const legendValves = hasValveData
+      ? `<span><i class="legend-valve"></i>${escapeHtml(kinds.every((kind) => kind === "output") ? texts.legendValvesOutput : texts.legendValvesRoom)}</span>`
+      : "";
+    const grid = floors
+      .map((floor) => `<div class="tl-floor-label">${escapeHtml(floor.name || texts.floorFallback)}</div>
+        <div class="tl-grid">${floor.rooms.map((room) => this._timelapseCard(room, frame)).join("")}</div>`)
+      .join("");
+    return `<div class="page-timelapse">
+      <div class="tl-head">
+        <div>
+          <h1 class="tl-title">${escapeHtml(texts.timelapse)}</h1>
+          <div class="tl-subtitle">${escapeHtml(texts.timelapseSubtitle(rooms.length))}</div>
+        </div>
+        <a class="tl-link" href="#" data-action="navigate" data-view="${VIEW_ROOMS}">${escapeHtml(texts.toRoomList)} ›</a>
+      </div>
+      <div class="player">
+        <button type="button" class="play-button" data-action="play" aria-label="${escapeHtml(this._playing ? texts.pause : texts.play)}">${icon(this._playing ? "pause" : "play")}</button>
+        <div class="player-time">${escapeHtml(this._frameLabel(time))}</div>
+        <div class="player-chart">
+          ${area.fill ? `<div class="tl-area"><svg viewBox="0 0 288 100" preserveAspectRatio="none" aria-hidden="true"><path d="${area.fill}"></path><path class="tl-area-line" d="${area.line}"></path></svg></div>` : ""}
+          <div class="tl-progress" data-role="scrub" role="slider" tabindex="0" aria-label="${escapeHtml(texts.position)}"
+            aria-valuemin="0" aria-valuemax="${FRAMES - 1}" aria-valuenow="${frame}" aria-valuetext="${escapeHtml(this._frameLabel(time))}">
+            <div class="tl-progress-fill" style="width:${percent.toFixed(3)}%"></div>
+            <div class="tl-progress-handle" style="left:${percent.toFixed(3)}%"></div>
+          </div>
+          <div class="tl-axis">${ticks.map((tick) => `<span style="left:${tick.percent.toFixed(3)}%">${escapeHtml(tick.label)}</span>`).join("")}</div>
+        </div>
+      </div>
+      <div class="tl-legend">
+        <span><i class="legend-actual"></i>${escapeHtml(texts.legendActual)}</span>
+        <span><i class="legend-target"></i>${escapeHtml(texts.legendTarget)}</span>
+        ${legendValves}
+      </div>
+      ${messages.map((message) => `<div class="tl-message" role="status">${escapeHtml(message)}</div>`).join("")}
+      ${grid}
+    </div>`;
+  }
+
+  _valveSeries(entityId) {
+    const series = this._history?.series.get(entityId) ?? new Array(FRAMES).fill(null);
+    const live = stateNumber(this._hass, entityId);
+    const copy = series.slice();
+    copy[FRAMES - 1] = live;
+    return copy;
+  }
+
+  _timelapseCard(room, frame) {
+    const source = this._history?.sources.get(room.key);
+    const current = this._valueAt(source?.current, frame);
+    const target = this._valueAt(source?.target, frame);
+    const language = this._hass.language;
+    const fill = isNumber(current) ? scalePercent(current) : null;
+    const bar = [
+      `<div class="tl-bar"></div>`,
+      fill !== null && fill > 0 ? `<div class="tl-bar-fill" style="width:${fill.toFixed(3)}%"></div>` : "",
+      isNumber(target) ? `<div class="tl-bar-soll" style="left:${scalePercent(target).toFixed(3)}%"></div>` : "",
+      fill !== null
+        ? `<div class="tl-bar-value${fill < 6 ? " at-start" : ""}" style="left:${fill < 6 ? 0 : fill.toFixed(3)}%">${formatComma(current, 1, language)}°</div>`
+        : "",
+    ].join("");
+    const valves = (source?.valves ?? [])
+      .map((id) => {
+        const value = this._valueAt(id, frame);
+        if (!isNumber(value)) return `<div class="tl-valve"></div>`;
+        const height = Math.min(100, Math.max(0, value));
+        return `<div class="tl-valve" title="${formatComma(value, 0, language)} %"><div class="tl-valve-fill" style="height:${height.toFixed(1)}%"></div></div>`;
+      })
+      .join("");
+    return `<article class="tl-card">
+      <div class="tl-card-main">
+        <div class="tl-card-name">${escapeHtml(room.name)}</div>
+        ${bar}
+      </div>
+      ${valves ? `<div class="tl-valves">${valves}</div>` : ""}
+    </article>`;
+  }
 
   _onKeyDown(event) {
     if (!(event.target instanceof Element)) return;
-    // -- key handlers --
+    if (event.target.closest('[data-role="scrub"]')) {
+      const steps = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 12, PageDown: -12 };
+      if (event.key in steps) {
+        event.preventDefault();
+        this._stopPlayback();
+        this._setFrame(this._frameIndex + steps[event.key]);
+      }
+      return;
+    }
     const card = event.target.closest(".room-card");
     if (event.key === "Escape" && card) {
       const slider = card.querySelector(".slider");
@@ -1654,7 +2114,15 @@ export class ContromePanel extends Base {
 
   _onPointerDown(event) {
     if (!(event.target instanceof Element)) return;
-    // -- pointer down handlers --
+    const scrub = event.target.closest('[data-role="scrub"]');
+    if (scrub && event.button === 0) {
+      event.preventDefault();
+      this._stopPlayback();
+      scrub.setPointerCapture?.(event.pointerId);
+      this._scrubPointer = event.pointerId;
+      this._scrubTo(event, scrub);
+      return;
+    }
     const handle = event.target.closest('[data-role="handle"]');
     if (!handle || handle.getAttribute("aria-disabled") === "true" || event.button !== 0) return;
     const slider = handle.closest(".slider");
@@ -1670,7 +2138,10 @@ export class ContromePanel extends Base {
   }
 
   _onPointerMove(event) {
-    // -- pointer move handlers --
+    if (this._scrubPointer === event.pointerId) {
+      this._scrubTo(event, this.shadowRoot.querySelector('[data-role="scrub"]'));
+      return;
+    }
     if (this._drag?.pointerId === event.pointerId) this._moveDrag(event);
   }
 
@@ -1692,7 +2163,10 @@ export class ContromePanel extends Base {
   }
 
   _onPointerUp(event) {
-    // -- pointer up handlers --
+    if (this._scrubPointer === event.pointerId) {
+      this._scrubPointer = null;
+      return;
+    }
     if (this._drag?.pointerId !== event.pointerId) return;
     const { entityId } = this._drag;
     this._cancelDrag();
@@ -1702,7 +2176,10 @@ export class ContromePanel extends Base {
   }
 
   _onPointerCancel(event) {
-    // -- pointer cancel handlers --
+    if (this._scrubPointer === event.pointerId) {
+      this._scrubPointer = null;
+      return;
+    }
     if (this._drag?.pointerId !== event.pointerId) return;
     const { entityId } = this._drag;
     this._cancelDrag();

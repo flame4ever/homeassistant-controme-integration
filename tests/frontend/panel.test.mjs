@@ -5,16 +5,23 @@ import { test } from "node:test";
 
 import {
   DEFAULT_DURATION,
+  FRAMES,
+  SLOTS,
+  SLOT_MS,
   WRITE_IDLE,
+  areaPaths,
+  axisTicks,
   clampToStep,
   collectRooms,
   effectiveTarget,
   frameColor,
   groupFloors,
+  meanPerFrame,
   ratioFromValue,
   scalePercent,
   sliderRange,
   stateNumber,
+  statisticsToSlots,
   toNumber,
   valueFromRatio,
   writeReducer,
@@ -186,6 +193,51 @@ test("floors keep the order of /temps/, unknown floors come last", () => {
   const floors = groupFloors([room(9, 1, 10), room(9, 1, 2), room(3, 0, 1), room(null, null, 5)]);
   assert.deepEqual(floors.map((floor) => floor.name), ["F3", "F9", "Fnull"]);
   assert.deepEqual(floors[1].rooms.map((r) => r.roomId), [2, 10]);
+});
+
+test("time-lapse: statistics go into their slots, gaps stay open", () => {
+  const start = Date.UTC(2026, 9, 14, 8, 0);
+  const slots = statisticsToSlots(
+    [
+      { start, mean: 20 },
+      { start: start + 2 * SLOT_MS, mean: 21 },
+      { start: new Date(start + 3 * SLOT_MS).toISOString(), mean: 22 },
+      { start: start - SLOT_MS, mean: 19 },
+      { start: start + SLOTS * SLOT_MS, mean: 23 },
+      { start: start + 4 * SLOT_MS, mean: null },
+    ],
+    start
+  );
+  assert.equal(slots.length, FRAMES);
+  assert.deepEqual(slots.slice(0, 5), [20, null, 21, 22, null]);
+  assert.equal(slots.filter((value) => value !== null).length, 3);
+  assert.equal(slots[FRAMES - 1], null, "the last frame comes from the live state");
+  assert.deepEqual(statisticsToSlots(undefined, start), new Array(FRAMES).fill(null));
+});
+
+test("time-lapse: mean only of the values that exist", () => {
+  const series = (...values) => [...values, ...new Array(FRAMES - values.length).fill(null)];
+  const means = meanPerFrame([series(0, 50, null, null), series(100, null, 20, null)]);
+  assert.deepEqual(means.slice(0, 4), [50, 50, 20, null]);
+  assert.deepEqual(meanPerFrame([]).slice(0, 2), [null, null]);
+});
+
+test("time-lapse: gaps split the area, nothing is interpolated", () => {
+  assert.deepEqual(areaPaths([null, null]), { fill: "", line: "" });
+  const { fill, line } = areaPaths([0, 100, null, 50, 25, null, 10]);
+  assert.equal(line, "M0 100.0L1 0.0M3 50.0L4 75.0");
+  assert.equal(fill.split("Z").length - 1, 2);
+  // A single value between gaps has no width
+  assert.ok(!line.includes("M6"));
+  assert.ok(areaPaths([500, -5]).line.startsWith("M0 0.0L1 100.0"), "percent is clamped");
+});
+
+test("time-lapse: axis every 6 hours, a new day shows the weekday", () => {
+  const start = new Date(2026, 9, 14, 9, 20).getTime();
+  const ticks = axisTicks(start, () => "Do", (date) => `${date.getHours()}:00`);
+  assert.deepEqual(ticks.map((tick) => tick.label), ["12:00", "18:00", "Do", "6:00"]);
+  assert.ok(Math.abs(ticks[0].percent - 11.1) < 0.1);
+  assert.ok(ticks.every((tick) => tick.percent > 0 && tick.percent < 100));
 });
 
 test("numbers: only real numbers", () => {
