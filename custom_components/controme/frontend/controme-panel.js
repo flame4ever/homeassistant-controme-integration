@@ -959,6 +959,7 @@ const PRO_CSS = `
 .pro-head { display: flex; align-items: center; height: 30px; }
 .pro-head .tile { flex: 0 0 30px; width: 30px; height: 30px; padding: 5px; border-radius: 7px; }
 .pro-name { min-width: 0; padding-left: 18px; font-size: 18px; color: var(--nav); overflow-wrap: anywhere; }
+.pro-note { padding-left: 12px; font-size: 13px; color: var(--text-3); }
 .pro-bar-wrap { position: relative; height: 6px; margin-top: 26px; }
 .pro-bar {
   position: absolute;
@@ -1325,8 +1326,11 @@ export class ContromePanel extends Base {
 
   _setView(view) {
     this._view = view;
-    // Leaving the time-lapse stops the playback
+    // Leaving the time-lapse stops the playback, coming back to it loads newer data
     this._stopPlayback();
+    if (view === VIEW_TIMELAPSE && this._history && Date.now() - this._history.loadedAt > HISTORY_MAX_AGE_MS) {
+      this._history = null;
+    }
   }
 
   _navigate(view) {
@@ -1757,11 +1761,12 @@ export class ContromePanel extends Base {
     const offset = stateNumber(hass, room.sensors.total_offset);
     const effective = effectiveTarget(target, offset);
     const deviation = stateNumber(hass, room.sensors.control_deviation);
+    const note = room.available ? "" : `<span class="pro-note">${escapeHtml(texts.unavailable)}</span>`;
     return `<article class="pro-card">
       <div>
-        <div class="pro-head">${roomIconTile(room)}<span class="pro-name">${escapeHtml(room.name)}</span></div>
+        <div class="pro-head">${roomIconTile(room)}<span class="pro-name">${escapeHtml(room.name)}</span>${note}</div>
         ${this._proBar(current, target, effective)}
-        ${this._proValves(room)}
+        ${room.available ? this._proValves(room) : ""}
         ${this._proReturns(room)}
       </div>
       <div class="pro-numbers">${this._proNumbers(current, target, offset, effective, deviation)}</div>
@@ -1965,8 +1970,7 @@ export class ContromePanel extends Base {
   _renderTimelapse(floors) {
     const texts = this._texts();
     const rooms = floors.flatMap((floor) => floor.rooms);
-    const stale = !this._history || Date.now() - this._history.loadedAt > HISTORY_MAX_AGE_MS;
-    if (stale && !this._playing) this._loadHistory(rooms);
+    if (!this._history) this._loadHistory(rooms);
     const history = this._history;
     const frame = this._frameIndex;
     const percent = (frame / (FRAMES - 1)) * 100;
