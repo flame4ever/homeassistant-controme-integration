@@ -21,6 +21,9 @@ DEFAULT_STALE_THRESHOLD: Final = 15
 MIN_STALE_THRESHOLD: Final = 5
 MAX_STALE_THRESHOLD: Final = 1440
 
+# Option: climate entities the dashboard panel may write to, empty = everything is read only
+CONF_PANEL_WRITE_ENTITIES: Final = "panel_write_entities"
+
 # Entity services of the climate entities
 SERVICE_SET_TEMPORARY_TEMPERATURE: Final = "set_temporary_temperature"
 SERVICE_ACTIVATE_SCENE: Final = "activate_scene"

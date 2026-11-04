@@ -9,6 +9,7 @@ from .api import SHORT_REQUEST_TIMEOUT, async_get_json, info_read_url
 from .const import DOMAIN, CONF_HAUS_ID, CONF_API_URL
 from .helpers import hub_versions
 from .services import async_setup_services
+from .websocket import async_setup_websocket
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -17,8 +18,9 @@ PLATFORMS = [Platform.SENSOR, Platform.CLIMATE, Platform.BINARY_SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
-    """Set up the Controme services (once, independent of config entries)."""
+    """Set up the Controme services and panel commands (once, independent of config entries)."""
     async_setup_services(hass)
+    async_setup_websocket(hass)
     return True
 
 async def async_setup_entry(hass: HomeAssistant, entry: ContromeConfigEntry) -> bool:

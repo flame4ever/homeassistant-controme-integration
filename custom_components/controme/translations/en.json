@@ -68,12 +68,14 @@
         "step": {
             "init": {
                 "title": "Controme Options",
-                "description": "Settings for the transmission monitoring of the Controme sensors.",
+                "description": "Settings for the transmission monitoring of the Controme sensors and the dashboard panel.",
                 "data": {
-                    "stale_threshold": "Stale sensor threshold"
+                    "stale_threshold": "Stale sensor threshold",
+                    "panel_write_entities": "Rooms the panel may change"
                 },
                 "data_description": {
-                    "stale_threshold": "Minutes without a transmission after which a sensor counts as stale (minimum 5, maximum 1440, default 15)."
+                    "stale_threshold": "Minutes without a transmission after which a sensor counts as stale (minimum 5, maximum 1440, default 15).",
+                    "panel_write_entities": "Only these rooms can be raised temporarily in the dashboard panel, all others are read only. This only protects the panel: services, automations and other cards are not restricted, and it is no user permission system. Renaming an entity removes it from this list until it is selected again."
                 }
             }
         }
@@ -198,6 +200,15 @@
         },
         "scene_applied_to_other_rooms": {
             "message": "Controme reports that scene {scene_id} was also applied to other rooms: {rooms}. Please check these rooms in Controme."
+        },
+        "panel_not_a_room": {
+            "message": "The panel can only change Controme climate entities. Nothing was sent."
+        },
+        "panel_entry_not_loaded": {
+            "message": "The Controme integration of this room is not loaded. Nothing was sent."
+        },
+        "panel_write_not_allowed": {
+            "message": "This room is not released for changes from the panel (see the Controme options). Nothing was sent."
         },
         "temporary_reset_unavailable": {
             "message": "The temporary temperature of room ID {room_id} cannot be reset, because Controme does not report a permanent target temperature. Nothing was sent; set the temperature normally instead."

@@ -16,7 +16,7 @@ import ha_stubs  # noqa: E402
 ha_stubs.install(timezone(timedelta(hours=1)))
 
 import custom_components.controme as integration  # noqa: E402
-from custom_components.controme import api, climate, helpers, services  # noqa: E402
+from custom_components.controme import api, climate, config_flow, helpers, services, websocket  # noqa: E402
 
 SESSION = ha_stubs.SESSION
 HVACMode = ha_stubs.HVACMode
@@ -747,6 +747,173 @@ def test_reset_registered():
     assert registered["reset_temporary_temperature"]["entity_domain"] == "climate"
     assert registered["reset_temporary_temperature"]["func"] == "async_reset_temporary_temperature"
     assert registered["reset_temporary_temperature"]["schema"] == {}
+
+
+# S7-03: allowlist and write command of the panel
+LOADED = sys.modules["homeassistant.config_entries"].ConfigEntryState.LOADED
+SET_COMMAND = "controme/panel/set_temporary_temperature"
+ROOM = "climate.controme_testraum"
+OTHER_ROOM = "climate.controme_wohnbereich"
+FOREIGN = "climate.other_integration"
+ALIEN_SENSOR = "sensor.controme_testraum_target"
+
+
+class PanelConnection:
+    def __init__(self):
+        self.results = []
+
+    def context(self, msg):
+        return {"context_of": msg["id"]}
+
+    def send_result(self, msg_id, result=None):
+        self.results.append((msg_id, result))
+
+
+class RegistryEntry:
+    def __init__(self, platform, domain, config_entry_id):
+        self.platform, self.domain, self.config_entry_id = platform, domain, config_entry_id
+
+
+class PanelHass:
+    """The registry, config entries and a mock of hass.services counting the calls."""
+
+    def __init__(self, write_entities=(), state=LOADED):
+        self.calls = []
+        self.entry = type("Entry", (), {
+            "entry_id": "entry1", "state": state,
+            "data": {"api_url": BASE, "user": USER, "password": PASSWORD, "haus_id": "1"},
+            "options": {"stale_threshold": 15, "panel_write_entities": list(write_entities)},
+        })()
+        self.entities = {
+            ROOM: RegistryEntry("controme", "climate", "entry1"),
+            OTHER_ROOM: RegistryEntry("controme", "climate", "entry1"),
+            FOREIGN: RegistryEntry("other", "climate", "entry2"),
+            ALIEN_SENSOR: RegistryEntry("controme", "sensor", "entry1"),
+        }
+        outer = self
+
+        class Services:
+            async def async_call(self, domain, service, data, blocking=False, context=None):
+                outer.calls.append((domain, service, data, blocking, context))
+
+        class Entries:
+            def async_entries(self, domain):
+                return [outer.entry]
+
+            def async_get_entry(self, entry_id):
+                return outer.entry if entry_id == "entry1" else None
+
+        self.services = Services()
+        self.config_entries = Entries()
+
+
+def install_registry(hass):
+    registry = type("Registry", (), {"async_get": lambda self, entity_id: hass.entities.get(entity_id)})()
+    sys.modules["homeassistant.helpers.entity_registry"].async_get = lambda _hass: registry
+
+
+def panel_write(hass, **fields):
+    """Validate the message with the command schema and run the handler like HA does."""
+    install_registry(hass)
+    handler = websocket.websocket_panel_set_temporary_temperature
+    msg = ha_stubs.validate_schema(handler.ws_schema, {"type": SET_COMMAND, **fields})
+    msg["id"] = 7
+    connection = PanelConnection()
+    asyncio.run(handler(hass, connection, msg))
+    return connection
+
+
+def test_panel_write_allowed_room_exactly_one_call():
+    hass = PanelHass([ROOM])
+    connection = panel_write(hass, entity_id=ROOM, temperature=21.5, duration=30)
+    assert hass.calls == [("controme", "set_temporary_temperature",
+                           {"entity_id": ROOM, "temperature": 21.5, "duration": 30},
+                           True, {"context_of": 7})]
+    assert connection.results == [(7, None)]
+
+
+def test_panel_write_refused_without_a_call():
+    cases = [
+        ([], ROOM, "panel_write_not_allowed"),               # empty allowlist
+        ([OTHER_ROOM], ROOM, "panel_write_not_allowed"),     # other room
+        ([FOREIGN], FOREIGN, "panel_not_a_room"),            # other platform
+        ([ALIEN_SENSOR], ALIEN_SENSOR, "panel_not_a_room"),  # not a climate entity
+        ([ROOM], "climate.gone", "panel_not_a_room"),        # unknown or renamed entity
+    ]
+    for allowlist, entity_id, key in cases:
+        hass = PanelHass(allowlist)
+        err = raises(ha_stubs.ServiceValidationError, panel_write, hass,
+                     entity_id=entity_id, temperature=21.5, duration=30)
+        assert (err.translation_domain, err.translation_key) == ("controme", key), entity_id
+        assert hass.calls == [], entity_id
+
+
+def test_panel_write_entry_not_loaded():
+    hass = PanelHass([ROOM], state="NOT_LOADED")
+    err = raises(ha_stubs.ServiceValidationError, panel_write, hass,
+                 entity_id=ROOM, temperature=21.5, duration=30)
+    assert err.translation_key == "panel_entry_not_loaded"
+    assert hass.calls == []
+
+
+def test_panel_write_schema_refusals():
+    for fields in (
+        {"entity_id": ROOM, "temperature": 21.5},                        # no duration
+        {"entity_id": ROOM, "temperature": 21.5, "duration": "default"},
+        {"entity_id": ROOM, "temperature": 21.5, "duration": 0},
+        {"entity_id": ROOM, "temperature": 35, "duration": 30},
+        {"entity_id": ROOM, "temperature": 21.3, "duration": 30},
+        {"entity_id": ROOM, "duration": 30},
+        {"entity_id": [ROOM], "temperature": 21.5, "duration": 30},      # list instead of one
+        {"entity_id": f"{ROOM},{OTHER_ROOM}", "temperature": 21.5, "duration": 30},
+        {"temperature": 21.5, "duration": 30},
+        {"entity_id": ROOM, "temperature": 21.5, "duration": 30, "extra": 1},
+    ):
+        hass = PanelHass([ROOM])
+        raises(ha_stubs.Invalid, panel_write, hass, **fields)
+        assert hass.calls == [], fields
+
+
+def test_panel_config_only_write_entities():
+    hass = PanelHass([ROOM, FOREIGN, "climate.gone"])
+    install_registry(hass)
+    connection = PanelConnection()
+    websocket.websocket_panel_config(hass, connection, {"id": 3, "type": "controme/panel/config"})
+    assert connection.results == [(3, {"write_entities": [ROOM]})]
+    text = json.dumps(connection.results)
+    assert PASSWORD not in text and USER not in text and BASE not in text
+    # Empty by default, nothing from an entry that is not loaded
+    for hass in (PanelHass(), PanelHass([ROOM], state="NOT_LOADED")):
+        install_registry(hass)
+        connection = PanelConnection()
+        websocket.websocket_panel_config(hass, connection, {"id": 4, "type": "controme/panel/config"})
+        assert connection.results == [(4, {"write_entities": []})]
+
+
+def test_panel_commands_registered_in_async_setup():
+    module = sys.modules["homeassistant.components.websocket_api"]
+    module.registered.clear()
+    asyncio.run(integration.async_setup(None, {}))
+    assert [func.ws_schema["type"] for func in module.registered] == [
+        "controme/panel/config", SET_COMMAND]
+
+
+def options_flow(options, user_input):
+    flow = config_flow.ContromeOptionsFlow()
+    flow.config_entry = type("Entry", (), {"options": options})()
+    flow.async_create_entry = lambda data: data
+    flow.async_show_form = lambda **kwargs: kwargs
+    return asyncio.run(flow.async_step_init(user_input))
+
+
+def test_options_flow_allowlist():
+    # Empty by default, the threshold stays an integer
+    assert options_flow({}, {"stale_threshold": 20.0}) == {
+        "stale_threshold": 20, "panel_write_entities": []}
+    assert options_flow({}, {"stale_threshold": 20, "panel_write_entities": [ROOM]}) == {
+        "stale_threshold": 20, "panel_write_entities": [ROOM]}
+    form = options_flow({"panel_write_entities": [ROOM]}, None)
+    assert "panel_write_entities" in form["data_schema"]
 
 
 def run(namespace):

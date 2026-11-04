@@ -68,12 +68,14 @@
         "step": {
             "init": {
                 "title": "Controme Optionen",
-                "description": "Einstellungen für die Überwachung der Übertragung der Controme Sensoren.",
+                "description": "Einstellungen für die Überwachung der Übertragung der Controme Sensoren und für das Dashboard-Panel.",
                 "data": {
-                    "stale_threshold": "Schwelle für veraltete Sensoren"
+                    "stale_threshold": "Schwelle für veraltete Sensoren",
+                    "panel_write_entities": "Räume, die das Panel ändern darf"
                 },
                 "data_description": {
-                    "stale_threshold": "Minuten ohne Übertragung, nach denen ein Sensor als veraltet gilt (mindestens 5, höchstens 1440, Standard 15)."
+                    "stale_threshold": "Minuten ohne Übertragung, nach denen ein Sensor als veraltet gilt (mindestens 5, höchstens 1440, Standard 15).",
+                    "panel_write_entities": "Nur diese Räume lassen sich im Dashboard-Panel kurzzeitig anheben, alle anderen sind nur lesbar. Das schützt nur das Panel: Dienste, Automationen und andere Karten werden nicht eingeschränkt, und es ist keine Benutzerrechteverwaltung. Nach dem Umbenennen einer Entität fällt sie aus dieser Liste, bis sie erneut gewählt wird."
                 }
             }
         }
@@ -198,6 +200,15 @@
         },
         "scene_applied_to_other_rooms": {
             "message": "Controme meldet, dass Szene {scene_id} auch in anderen Räumen angewendet wurde: {rooms}. Bitte prüfen Sie diese Räume in Controme."
+        },
+        "panel_not_a_room": {
+            "message": "Das Panel kann nur Controme-Klimaentitäten ändern. Es wurde nichts gesendet."
+        },
+        "panel_entry_not_loaded": {
+            "message": "Die Controme-Integration dieses Raums ist nicht geladen. Es wurde nichts gesendet."
+        },
+        "panel_write_not_allowed": {
+            "message": "Dieser Raum ist für Änderungen aus dem Panel nicht freigegeben (siehe Controme-Optionen). Es wurde nichts gesendet."
         },
         "temporary_reset_unavailable": {
             "message": "Die temporäre Temperatur von Raum-ID {room_id} kann nicht zurückgesetzt werden, weil Controme keine dauerhafte Solltemperatur meldet. Es wurde nichts gesendet; setzen Sie die Temperatur stattdessen normal."

@@ -8,6 +8,8 @@ from homeassistant.config_entries import ConfigEntry, ConfigFlowResult
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -23,6 +25,7 @@ from .const import (
     CONF_PASSWORD,
     DEFAULT_HAUS_ID,
     CONF_STALE_THRESHOLD,
+    CONF_PANEL_WRITE_ENTITIES,
     MIN_STALE_THRESHOLD,
     MAX_STALE_THRESHOLD,
 )
@@ -79,7 +82,7 @@ class ContromeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> "ContromeOptionsFlow":
-        """Return the options flow for the stale sensor threshold."""
+        """Return the options flow for the stale sensor threshold and the panel allowlist."""
         return ContromeOptionsFlow()
 
     async def async_step_user(self, user_input: Optional[dict[str, Any]] = None) -> ConfigFlowResult:
@@ -266,14 +269,17 @@ class ContromeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self._show_step_form("select_system")
 
 class ContromeOptionsFlow(config_entries.OptionsFlow):
-    """Handle the Controme options (stale sensor threshold)."""
+    """Handle the Controme options (stale sensor threshold, panel allowlist)."""
 
     async def async_step_init(self, user_input: Optional[dict[str, Any]] = None) -> ConfigFlowResult:
-        """Manage the stale sensor threshold."""
+        """Manage the stale sensor threshold and the rooms the panel may write to."""
         if user_input is not None:
             # The number selector returns a float, the threshold is stored in whole minutes
             return self.async_create_entry(
-                data={CONF_STALE_THRESHOLD: int(user_input[CONF_STALE_THRESHOLD])}
+                data={
+                    CONF_STALE_THRESHOLD: int(user_input[CONF_STALE_THRESHOLD]),
+                    CONF_PANEL_WRITE_ENTITIES: list(user_input.get(CONF_PANEL_WRITE_ENTITIES) or []),
+                }
             )
 
         # self.config_entry is provided by OptionsFlow, entries without the option use the default
@@ -290,6 +296,13 @@ class ContromeOptionsFlow(config_entries.OptionsFlow):
                         unit_of_measurement="min",
                         mode=NumberSelectorMode.BOX,
                     )
+                ),
+                # Empty by default: the panel may not write to any room
+                vol.Optional(
+                    CONF_PANEL_WRITE_ENTITIES,
+                    default=list(self.config_entry.options.get(CONF_PANEL_WRITE_ENTITIES) or []),
+                ): EntitySelector(
+                    EntitySelectorConfig(domain="climate", integration=DOMAIN, multiple=True)
                 ),
             }),
         )

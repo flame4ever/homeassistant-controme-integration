@@ -1,0 +1,104 @@
+"""WebSocket commands of the dashboard panel: its configuration and its only write path.
+
+The panel never calls a service itself. A write is checked here against the allowlist
+of the config entry (empty by default, so everything is read only) and only then runs
+controme.set_temporary_temperature for exactly one entity. This protects the write path
+of the panel only, it is no user permission system.
+"""
+import logging
+from typing import Any
+
+import voluptuous as vol
+from homeassistant.components import websocket_api
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.const import ATTR_ENTITY_ID, ATTR_TEMPERATURE
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_registry as er
+
+from .const import (
+    ATTR_DURATION,
+    CONF_PANEL_WRITE_ENTITIES,
+    DOMAIN,
+    SERVICE_SET_TEMPORARY_TEMPERATURE,
+)
+from .services import validate_duration, validate_temperature
+
+_LOGGER = logging.getLogger(__name__)
+
+CLIMATE_DOMAIN = "climate"
+
+
+def _allowed_entities(hass: HomeAssistant, entry: ConfigEntry) -> list[str]:
+    """Return the allowlist of a config entry, only with its own Controme climate entities."""
+    registry = er.async_get(hass)
+    allowed = []
+    for entity_id in entry.options.get(CONF_PANEL_WRITE_ENTITIES) or []:
+        registered = registry.async_get(entity_id)
+        if (
+            registered is not None
+            and registered.platform == DOMAIN
+            and registered.domain == CLIMATE_DOMAIN
+            and registered.config_entry_id == entry.entry_id
+        ):
+            allowed.append(entity_id)
+    return allowed
+
+
+@callback
+@websocket_api.websocket_command({vol.Required("type"): "controme/panel/config"})
+def websocket_panel_config(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
+    """Send the entities the panel may write to, and nothing else of the config entries."""
+    write_entities: set[str] = set()
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.state is ConfigEntryState.LOADED:
+            write_entities.update(_allowed_entities(hass, entry))
+    connection.send_result(msg["id"], {"write_entities": sorted(write_entities)})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "controme/panel/set_temporary_temperature",
+    vol.Required(ATTR_ENTITY_ID): cv.entity_id,
+    vol.Required(ATTR_TEMPERATURE): validate_temperature,
+    vol.Required(ATTR_DURATION): validate_duration,
+})
+@websocket_api.async_response
+async def websocket_panel_set_temporary_temperature(
+    hass: HomeAssistant, connection, msg: dict[str, Any]
+) -> None:
+    """Set a temporary temperature for one allowed room, every refusal sends nothing."""
+    entity_id = msg[ATTR_ENTITY_ID]
+    registered = er.async_get(hass).async_get(entity_id)
+    if registered is None or registered.platform != DOMAIN or registered.domain != CLIMATE_DOMAIN:
+        _LOGGER.debug("Panel write refused, not a Controme climate entity: %s", entity_id)
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="panel_not_a_room")
+
+    entry = hass.config_entries.async_get_entry(registered.config_entry_id)
+    if entry is None or entry.state is not ConfigEntryState.LOADED:
+        _LOGGER.debug("Panel write refused, config entry not loaded: %s", entity_id)
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="panel_entry_not_loaded")
+
+    if entity_id not in _allowed_entities(hass, entry):
+        _LOGGER.debug("Panel write refused, not in the allowlist: %s", entity_id)
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="panel_write_not_allowed")
+
+    await hass.services.async_call(
+        DOMAIN,
+        SERVICE_SET_TEMPORARY_TEMPERATURE,
+        {
+            ATTR_ENTITY_ID: entity_id,
+            ATTR_TEMPERATURE: msg[ATTR_TEMPERATURE],
+            ATTR_DURATION: msg[ATTR_DURATION],
+        },
+        blocking=True,
+        context=connection.context(msg),
+    )
+    connection.send_result(msg["id"])
+
+
+@callback
+def async_setup_websocket(hass: HomeAssistant) -> None:
+    """Register the WebSocket commands of the panel (once, independent of config entries)."""
+    websocket_api.async_register_command(hass, websocket_panel_config)
+    websocket_api.async_register_command(hass, websocket_panel_set_temporary_temperature)

@@ -117,6 +117,48 @@ class Invalid(Exception):
     """voluptuous.Invalid"""
 
 
+class _Required(str):
+    """voluptuous.Required: compares like its key, so schemas stay plain dicts."""
+
+
+class _Optional(str):
+    """voluptuous.Optional: compares like its key, so schemas stay plain dicts."""
+
+
+def validate_schema(schema, data):
+    """Apply a schema dict like voluptuous: required keys, values, no extra keys."""
+    for key in schema:
+        if isinstance(key, _Required) and key not in data:
+            raise Invalid(f"required key not provided: {key}")
+    result = {}
+    for key, value in data.items():
+        if key not in schema:
+            raise Invalid(f"extra keys not allowed: {key}")
+        validator = schema[key]
+        if callable(validator):
+            result[key] = validator(value)
+        elif value != validator:
+            raise Invalid(f"not a valid value for {key}")
+        else:
+            result[key] = value
+    return result
+
+
+def cv_entity_id(value):
+    """Like config_validation.entity_id: exactly one entity ID, no lists."""
+    if not isinstance(value, str) or not re.fullmatch(r"[a-z0-9_]+\.[a-z0-9_]+", value.lower()):
+        raise Invalid("invalid entity ID")
+    return value.lower()
+
+
+def websocket_command(schema):
+    """Like websocket_api.websocket_command: remember the schema on the handler."""
+    def decorator(func):
+        func.ws_schema = schema
+        return func
+    return decorator
+
+
 class CoordinatorEntity:
     def __init__(self, coordinator, context=None):
         self.coordinator = coordinator
@@ -227,6 +269,7 @@ _MODULES = [
     "homeassistant.helpers.device_registry", "homeassistant.helpers.selector",
     "homeassistant.helpers.config_validation", "homeassistant.helpers.entity",
     "homeassistant.helpers.event", "homeassistant.helpers.service",
+    "homeassistant.helpers.entity_registry", "homeassistant.components.websocket_api",
     "homeassistant.components", "homeassistant.components.climate",
     "homeassistant.components.sensor", "homeassistant.components.binary_sensor",
     "homeassistant.util", "homeassistant.util.dt", "voluptuous", "aiohttp",
@@ -266,6 +309,13 @@ def install(time_zone):
     modules["homeassistant.util"].slugify = slugify
     modules["homeassistant.components.sensor"].SensorEntityDescription = SensorEntityDescription
     modules["homeassistant.const"].PERCENTAGE = "%"
+    modules["homeassistant.const"].ATTR_ENTITY_ID = "entity_id"
+    modules["homeassistant.helpers.config_validation"].entity_id = cv_entity_id
+    websocket_api = modules["homeassistant.components.websocket_api"]
+    websocket_api.registered = []
+    websocket_api.websocket_command = websocket_command
+    websocket_api.async_response = lambda func: func
+    websocket_api.async_register_command = lambda hass, func: websocket_api.registered.append(func)
     modules["homeassistant.config_entries"].ConfigFlow = type(
         "ConfigFlow", (Dummy,), {"__init_subclass__": classmethod(lambda cls, **kw: None)}
     )
@@ -274,8 +324,8 @@ def install(time_zone):
     modules["aiohttp"].ClientTimeout = ClientTimeout
     vol = modules["voluptuous"]
     vol.Invalid = Invalid
-    vol.Required = lambda key, **kwargs: key
-    vol.Optional = lambda key, **kwargs: key
+    vol.Required = lambda key, **kwargs: _Required(key)
+    vol.Optional = lambda key, **kwargs: _Optional(key)
     vol.All = lambda *validators: validators
     vol.Schema = lambda schema, **kwargs: schema
     if str(ROOT) not in sys.path:
