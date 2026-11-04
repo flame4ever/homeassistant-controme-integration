@@ -13,6 +13,8 @@ import {
   axisTicks,
   clampToStep,
   ContromePanel,
+  afterTemporary,
+  raiseBase,
   DRAG_THRESHOLD_PX,
   collectRooms,
   dragValue,
@@ -125,6 +127,67 @@ test("targets outside the grid: the start of the slider stays the target", () =>
   assert.equal(dragValue(0, 54, 270, range), 24.5);
   assert.equal(dragValue(0.5, -500, 270, range), 23.3);
   assert.ok(DRAG_THRESHOLD_PX >= 3);
+});
+
+test("temporary state: a raise starts from the permanent target, cannot be stacked", () => {
+  assert.equal(raiseBase(23, 21, true), 21);
+  assert.equal(raiseBase(23, 21, null), 21);
+  assert.equal(raiseBase(23, 21, false), 23, "no temporary value runs");
+  assert.equal(raiseBase(23, null, null), 23, "tested firmware: as before");
+  const range = sliderRange(raiseBase(23, 21, true));
+  assert.deepEqual(range, { min: 21, max: 26 });
+  const context = { allowed: true, available: true, busy: false, base: 23, min: 21, max: 26, duration: 120 };
+  // Still at the running value: unchanged, nothing to confirm
+  assert.equal(run([{ type: "drag", value: 23 }, { type: "release" }], context).state.phase, "idle");
+  assert.deepEqual(run([{ type: "drag", value: 26 }, { type: "release" }, { type: "confirm" }], context).sends, [{ temperature: 26, duration: 120 }]);
+  // Above the limit counted from the permanent target nothing is sent
+  const above = { phase: "confirm", value: 28 };
+  assert.equal(writeReducer(above, { type: "confirm" }, context).send, null);
+  assert.equal(writeReducer(WRITE_IDLE, { type: "step", delta: 0.5 }, context).state.value, 23.5);
+  // A raise above the range starts from the end of the range
+  const high = { ...context, base: 28 };
+  assert.equal(writeReducer(WRITE_IDLE, { type: "step", delta: -0.5 }, high).state.value, 25.5);
+});
+
+test("temporary state: Danach only with real values", () => {
+  const now = Date.UTC(2026, 9, 15, 8, 0);
+  const until = new Date(now + 3600000).toISOString();
+  assert.deepEqual(afterTemporary(21, until, true, now), { temperature: 21, end: now + 3600000 });
+  assert.deepEqual(afterTemporary(21, until, null, now), { temperature: 21, end: now + 3600000 });
+  for (const [permanent, end, mode] of [
+    [null, until, true],
+    [21, null, true],
+    [21, "", true],
+    [21, "bald", true],
+    [21, until, false],
+    [21, new Date(now - 1000).toISOString(), true],
+    [undefined, undefined, undefined],
+  ]) {
+    assert.equal(afterTemporary(permanent, end, mode, now), null, JSON.stringify([permanent, end, mode]));
+  }
+});
+
+test("temporary state: rooms read the attributes, none of them changes nothing", () => {
+  const entity = { entity_id: "climate.a", device_id: "d", platform: "controme" };
+  const hass = (attributes) => ({
+    entities: { "climate.a": entity },
+    devices: { d: { name: "A" } },
+    states: { "climate.a": { state: "heat", attributes: { temperature: 23, ...attributes } } },
+  });
+  const [plain] = collectRooms(hass({}));
+  assert.deepEqual([plain.temporaryMode, plain.temporaryUntil, plain.permanentTarget], [null, null, null]);
+  assert.equal(raiseBase(plain.target, plain.permanentTarget, plain.temporaryMode), 23);
+  const [running] = collectRooms(hass({ temporary_mode: true, temporary_until: "2026-10-15T15:30:00+00:00", permanent_target_temperature: 21 }));
+  assert.deepEqual([running.temporaryMode, running.temporaryUntil, running.permanentTarget], [true, "2026-10-15T15:30:00+00:00", 21]);
+});
+
+test("no reset button, one write path; no decorative sidebar chevrons", () => {
+  const source = readFileSync(SOURCE_URL, "utf8");
+  assert.ok(!source.includes("reset_temporary_temperature"));
+  assert.ok(!source.includes("nav-chevron"));
+  assert.ok(source.includes(".confirm-actions .confirm-no::after { inset: -5px 0; }"));
+  const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
+  assert.ok(readme.includes("or outputs are added later"));
 });
 
 function panelForKeys(states) {

@@ -88,7 +88,26 @@ export function frameColor(temperature) {
   return `#${rgb.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
 }
 
-/** The range of the "Kurz wärmer" slider for the current target, null without a target. */
+/**
+ * What a raise starts from: the permanent target if the firmware reports one, so a running
+ * raise cannot be stacked; otherwise, and while no temporary value runs, the current target.
+ */
+export function raiseBase(target, permanent, temporaryMode) {
+  return isNumber(permanent) && temporaryMode !== false ? permanent : target;
+}
+
+/**
+ * The value after a temporary raise, null unless the firmware reports a running raise with
+ * a permanent target and an end in the future; nothing is estimated.
+ */
+export function afterTemporary(permanent, until, temporaryMode, now) {
+  if (temporaryMode === false || !isNumber(permanent) || typeof until !== "string") return null;
+  const end = Date.parse(until);
+  if (!Number.isFinite(end) || end <= now) return null;
+  return { temperature: permanent, end };
+}
+
+/** The range of the "Kurz wärmer" slider from what a raise starts from, null without a value. */
 export function sliderRange(target, maxTemp = ABSOLUTE_MAX_TEMP) {
   if (!isNumber(target)) return null;
   const limit = Math.min(isNumber(maxTemp) ? maxTemp : ABSOLUTE_MAX_TEMP, ABSOLUTE_MAX_TEMP);
@@ -175,7 +194,8 @@ export function writeReducer(state, event, context) {
       return { state: { phase: "drag", value: event.value }, send: null };
     case "step": {
       if (!editable || !context.allowed || !context.available) return keep;
-      const current = isNumber(state.value) ? state.value : context.base;
+      // A raise that is already above the range starts from the end of the range
+      const current = isNumber(state.value) ? state.value : Math.min(context.max, Math.max(context.min, context.base));
       const value = steppedValue(current, event.delta, context.min, context.max);
       return { state: { phase: "drag", value }, send: null };
     }
@@ -311,6 +331,9 @@ export function collectRooms(hass) {
       available: Boolean(stateObj) && !UNUSABLE.has(stateObj.state),
       current: toNumber(attributes.current_temperature),
       target: toNumber(attributes.temperature),
+      temporaryMode: typeof attributes.temporary_mode === "boolean" ? attributes.temporary_mode : null,
+      temporaryUntil: attributes.temporary_until ?? null,
+      permanentTarget: toNumber(attributes.permanent_target_temperature),
       maxTemp: toNumber(attributes.max_temp),
       floorId: attributes.floor_id ?? null,
       floorIndex: toNumber(attributes.floor_index),
@@ -398,6 +421,9 @@ const TEXTS = {
     output: "Ausgang",
     returnFlow: "Rücklauf",
     raise: "Kurz wärmer",
+    after: "Danach:",
+    afterAt: (temperature, time) => `${temperature} um ${time}`,
+    afterAtDay: (temperature, day, time) => `${temperature} ${day} um ${time}`,
     readOnly: "Nur Anzeige",
     readOnlyHint: "Dieser Raum ist im Panel nicht freigegeben.",
     duration: "Dauer",
@@ -450,6 +476,9 @@ const TEXTS = {
     output: "Output",
     returnFlow: "Return",
     raise: "Briefly warmer",
+    after: "Then:",
+    afterAt: (temperature, time) => `${temperature} at ${time}`,
+    afterAtDay: (temperature, day, time) => `${temperature} ${day} at ${time}`,
     readOnly: "Read only",
     readOnlyHint: "This room is not released for the panel.",
     duration: "Duration",
@@ -685,14 +714,13 @@ a { color: inherit; text-decoration: none; }
 }
 .nav-item svg.nav-svg, .nav-item .nav-icon { flex: 0 0 22px; width: 22px; height: 22px; color: var(--nav-icon); }
 .nav-item .nav-label { flex: 1 1 auto; padding-left: 15px; text-align: left; }
-.nav-item .nav-chevron { flex: 0 0 18px; width: 18px; height: 18px; color: #6f7274; }
 .nav-item:hover { background: var(--toggle-bg); }
 .nav-item[aria-current="page"] {
   padding-left: 16px;
   background: var(--nav-active-bg);
   color: var(--accent-text);
 }
-.nav-item[aria-current="page"] .nav-icon, .nav-item[aria-current="page"] .nav-chevron { color: var(--accent-text); }
+.nav-item[aria-current="page"] .nav-icon { color: var(--accent-text); }
 .nav-item[aria-current="page"]::before {
   content: "";
   position: absolute;
@@ -1205,6 +1233,7 @@ const TOUCH_CSS = `
   .tl-link::after { inset: -15px -6px; }
   .duration-options button::after { inset: -9px 0; }
   .confirm-actions button::after { inset: -4px 0; }
+  .confirm-actions .confirm-no::after { inset: -5px 0; }
   .tl-progress::after { inset: -14px 0; }
   .tl-area, .tl-axis { pointer-events: none; }
 }
@@ -1467,7 +1496,6 @@ export class ContromePanel extends Base {
         (name) => `<button type="button" class="nav-item" data-action="navigate" data-view="${name}"${current(name)}>
           <span class="nav-icon">${icon(navIcons[name])}</span>
           <span class="nav-label">${escapeHtml(texts[name])}</span>
-          <span class="nav-chevron">${icon("chevronDown")}</span>
         </button>`
       )
       .join("");
@@ -1659,11 +1687,32 @@ export class ContromePanel extends Base {
       return `<div class="card-note"><strong>${escapeHtml(texts.unavailable)}</strong><span>${escapeHtml(texts.unavailableHint)}</span></div>`;
     }
     const allowed = this._writeEntities.has(room.climateId);
-    const range = sliderRange(room.target, room.maxTemp ?? undefined);
+    const range = this._raiseRange(room);
     if (!range) return "";
     const state = this._write.get(room.climateId) ?? WRITE_IDLE;
-    const shown = isNumber(state.value) ? state.value : range.min;
-    return `${this._sliderHtml(room, range, shown, allowed, state)}${this._belowSlider(room, range, allowed, state)}`;
+    const shown = isNumber(state.value) ? state.value : Math.min(range.max, Math.max(range.min, room.target));
+    return `${this._sliderHtml(room, range, shown, allowed, state)}${this._afterHtml(room)}${this._belowSlider(room, range, allowed, state)}`;
+  }
+
+  _raiseRange(room) {
+    return sliderRange(raiseBase(room.target, room.permanentTarget, room.temporaryMode), room.maxTemp ?? undefined);
+  }
+
+  /** "Danach" only with the real values of the firmware, see afterTemporary. */
+  _afterHtml(room) {
+    const after = afterTemporary(room.permanentTarget, room.temporaryUntil, room.temporaryMode, Date.now());
+    if (!after) return "";
+    const texts = this._texts();
+    const language = String(this._hass.language ?? "en");
+    const end = new Date(after.end);
+    const pad = (value) => String(value).padStart(2, "0");
+    const time = `${pad(end.getHours())}:${pad(end.getMinutes())}`;
+    const temperature = `${formatComma(after.temperature, 1, language)}°`;
+    const sameDay = end.toDateString() === new Date(Date.now()).toDateString();
+    const text = sameDay
+      ? texts.afterAt(temperature, time)
+      : texts.afterAtDay(temperature, new Intl.DateTimeFormat(language, { weekday: "short" }).format(end).replace(".", ""), time);
+    return `<div class="card-note"><strong>${escapeHtml(texts.after)}</strong><span>${escapeHtml(text)}</span></div>`;
   }
 
   _sliderHtml(room, range, value, allowed, state) {
@@ -1723,12 +1772,13 @@ export class ContromePanel extends Base {
   }
 
   _writeContext(room) {
-    const range = sliderRange(room.target, room.maxTemp ?? undefined);
+    const range = this._raiseRange(room);
     return {
       allowed: this._writeEntities.has(room.climateId),
       available: room.available,
       busy: this._busy,
-      base: range ? range.min : null,
+      // The unchanged value is the current target, also if the range starts below it
+      base: range ? room.target : null,
       min: range ? range.min : 0,
       max: range ? range.max : 0,
       duration: this._durationOf(room.climateId),

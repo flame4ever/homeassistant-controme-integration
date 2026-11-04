@@ -5,6 +5,7 @@
 ### New Features
 - **Dashboard Panel**: New panel "Controme" in the sidebar (`/controme-dashboard`, for all users) with the views Räume, Räume PRO and Zeitraffer and a switch Kompakt/Experte, light and dark, from 375 px width. A single JavaScript file without dependencies or external requests.
 - **Temporary raise from the panel**: For rooms released in the options the slider raises the target temporarily (up to +5 K, at most 30 °C, 30 minutes to 3 hours). Releasing the slider only opens a confirmation, only "Bestätigen" sends. Empty by default, so everything is read only.
+- **Temporary state in the panel**: On firmwares that report `temporary_mode`, `temporary_until` and `permanent_target_temperature` the card shows "Danach: 21,0° um 17:30" and a raise starts from the permanent target. The tested firmware does not report them.
 - **Output sensors**: One sensor per room output (`sensor.controme_<room>_output_<key>`, disabled by default), used for the valve history of the time-lapse.
 - **Climate attributes**: `floor_id`, `floor_index`, `floor_name`, `room_id`, `room_icon` (from `/rooms/`, at most every 10 minutes) and `outputs`, all excluded from the recorder.
 

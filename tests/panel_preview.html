@@ -20,7 +20,8 @@
 //   view=rooms|pro|timelapse   mode=compact   dark=1   lang=en
 //   allow=all|none             valves=mean|none   history=error   write=error|unauthorized
 //   frame=0..288               extras=0 (leave out the edge-case floor)
-//   expand=none                confirm=1 (rooms view: open a confirmation in the allowed room)
+//   temporary=1 (firmware that reports a running raise: Wohnzimmer allowed, WC locked,
+//                Gang with temporary_mode false)
 // Calls of the panel are recorded in window.__panelCalls, nothing is sent anywhere.
 import { ContromePanel } from "../custom_components/controme/frontend/controme-panel.js";
 
@@ -124,6 +125,17 @@ FLOORS.forEach((floor, floorIndex) => {
       room_id: room.id,
     };
     if (room.icon) attributes.room_icon = room.icon;
+    if (params.get("temporary") === "1") {
+      if (room.id === 11 || room.id === 12) {
+        attributes.temporary_mode = true;
+        attributes.temporary_until = new Date(2026, 9, 15, 17, 30).toISOString();
+        attributes.permanent_target_temperature = 21;
+      } else if (room.id === 13) {
+        attributes.temporary_mode = false;
+        attributes.temporary_until = null;
+        attributes.permanent_target_temperature = room[dataset][1];
+      }
+    }
     if (room.outputs) {
       attributes.outputs = Object.fromEntries(Object.entries(room.outputs).map(([key, value]) => [key.trim(), value]));
     }
