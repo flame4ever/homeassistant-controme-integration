@@ -29,6 +29,8 @@ from .services import validate_duration, validate_temperature
 _LOGGER = logging.getLogger(__name__)
 
 CLIMATE_DOMAIN = "climate"
+# Ending and keeping carry a value reported by Controme, it may be off the grid of an input.
+# It is only compared with the current state, never sent as it is.
 
 
 def _allowed_entities(hass: HomeAssistant, entry: ConfigEntry) -> list[str]:
@@ -116,14 +118,20 @@ async def websocket_panel_set_temporary_temperature(
 @websocket_api.websocket_command({
     vol.Required("type"): "controme/panel/reset_temporary_temperature",
     vol.Required(ATTR_ENTITY_ID): cv.entity_id,
+    vol.Required(ATTR_TEMPERATURE): vol.Coerce(float),
 })
 @websocket_api.async_response
 async def websocket_panel_reset_temporary_temperature(
     hass: HomeAssistant, connection, msg: dict[str, Any]
 ) -> None:
-    """End the temporary temperature of one allowed room."""
+    """End the temporary temperature of one allowed room, with the value that was confirmed."""
     entity_id = msg[ATTR_ENTITY_ID]
     _check_panel_write(hass, entity_id)
+    attributes = hass.states.get(entity_id).attributes
+    permanent = attributes.get("permanent_target_temperature")
+    if msg[ATTR_TEMPERATURE] != (attributes.get("raise_previous_target") if permanent is None else permanent):
+        _LOGGER.debug("Panel write refused, the value changed since the confirmation: %s", entity_id)
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="panel_value_changed")
     await hass.services.async_call(
         DOMAIN,
         SERVICE_RESET_TEMPORARY_TEMPERATURE,
@@ -137,12 +145,13 @@ async def websocket_panel_reset_temporary_temperature(
 @websocket_api.websocket_command({
     vol.Required("type"): "controme/panel/keep_temporary_temperature",
     vol.Required(ATTR_ENTITY_ID): cv.entity_id,
+    vol.Required(ATTR_TEMPERATURE): vol.Coerce(float),
 })
 @websocket_api.async_response
 async def websocket_panel_keep_temporary_temperature(
     hass: HomeAssistant, connection, msg: dict[str, Any]
 ) -> None:
-    """Make the running temporary temperature of one allowed room its permanent target."""
+    """Make the confirmed temporary temperature of one allowed room its permanent target."""
     entity_id = msg[ATTR_ENTITY_ID]
     _check_panel_write(hass, entity_id)
     attributes = hass.states.get(entity_id).attributes
@@ -150,6 +159,9 @@ async def websocket_panel_keep_temporary_temperature(
     if temperature is None or not (attributes.get("raise_until") or attributes.get("temporary_mode")):
         _LOGGER.debug("Panel write refused, no temporary temperature running: %s", entity_id)
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key="panel_no_temporary")
+    if msg[ATTR_TEMPERATURE] != temperature:
+        _LOGGER.debug("Panel write refused, the value changed since the confirmation: %s", entity_id)
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="panel_value_changed")
     await hass.services.async_call(
         CLIMATE_DOMAIN,
         "set_temperature",

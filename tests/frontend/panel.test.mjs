@@ -531,7 +531,7 @@ test("ending or keeping a raise sends only after the confirmation", () => {
   assert.equal(ask.send, null);
   assert.deepEqual(ask.state, { phase: "confirm", value: 21, action: "reset" });
   const confirm = writeReducer(ask.state, { type: "confirm" }, RAISE_CONTEXT);
-  assert.deepEqual(confirm.send, { action: "reset" });
+  assert.deepEqual(confirm.send, { action: "reset", temperature: 21 });
   assert.equal(writeReducer(ask.state, { type: "cancel" }, RAISE_CONTEXT).send, null);
   // Moving the slider afterwards is a normal raise again
   assert.equal(writeReducer(ask.state, { type: "drag", value: 22 }, RAISE_CONTEXT).state.action, undefined);

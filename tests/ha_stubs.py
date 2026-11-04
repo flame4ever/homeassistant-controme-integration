@@ -181,13 +181,21 @@ def websocket_command(schema):
     return decorator
 
 
+class RestoredExtraData:
+    def __init__(self, json_dict):
+        self.json_dict = json_dict
+
+    def as_dict(self):
+        return self.json_dict
+
+
 class RestoreEntity:
-    """Like RestoreEntity: tests set the state before the last restart."""
+    """Like RestoreEntity: tests set the data stored before the last restart."""
 
-    last_state = None
+    last_extra_data = None
 
-    async def async_get_last_state(self):
-        return self.last_state
+    async def async_get_last_extra_data(self):
+        return self.last_extra_data
 
 
 class CoordinatorEntity:
@@ -331,6 +339,7 @@ def install(time_zone):
     modules["homeassistant.components.climate"].DOMAIN = "climate"
     modules["homeassistant.helpers.update_coordinator"].CoordinatorEntity = CoordinatorEntity
     modules["homeassistant.helpers.restore_state"].RestoreEntity = RestoreEntity
+    modules["homeassistant.helpers.restore_state"].RestoredExtraData = RestoredExtraData
     modules["homeassistant.helpers.device_registry"].DeviceInfo = dict
     modules["homeassistant.helpers.aiohttp_client"].async_get_clientsession = lambda hass: SESSION
     modules["homeassistant.helpers.config_validation"].config_entry_only_config_schema = lambda d: None
@@ -367,6 +376,7 @@ def install(time_zone):
     vol.Required = lambda key, **kwargs: _Required(key)
     vol.Optional = lambda key, default=None, **kwargs: _make_optional(key, default)
     vol.All = lambda *validators: validators
+    vol.Coerce = lambda kind: kind
     vol.Schema = lambda schema, **kwargs: schema
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))

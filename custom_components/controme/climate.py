@@ -20,7 +20,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import service
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_call_later
-from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.helpers.restore_state import RestoredExtraData, RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
@@ -194,6 +194,9 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
             return
         if dt_util.utcnow() - self._raise["since"] >= timedelta(seconds=RAISE_REPORT_SECONDS):
             self._raise = None
+        else:
+            # Controme has not reported the raise yet, keeping and renewing need its value
+            self._attr_target_temperature = self._raise["temperature"]
 
     def _panel_attributes_from_data(self, data) -> dict[str, Any]:
         """Return the room description for the dashboard panel, leaving out what is unknown."""
@@ -349,11 +352,15 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
         )
 
         now = dt_util.utcnow()
-        # Without a duration or a known value there is nothing reliable to show or to return to
-        self._raise = None if duration is None or previous is None else {
+        if duration is not None and previous is not None:
+            until = now + timedelta(minutes=duration)
+        else:
+            # Without a duration the end stays unknown, a running raise keeps its value to return to
+            until = self._raise["until"] if self._raise else None
+        self._raise = None if until is None else {
             "temperature": temperature,
             "previous": previous,
-            "until": now + timedelta(minutes=duration),
+            "until": until,
             "since": now,
         }
         # Show the value right away; Controme reports it only after a few seconds,
@@ -491,19 +498,30 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
         self.async_on_remove(self._cancel_delayed_refresh)
         await self._async_restore_raise()
 
+    @property
+    def extra_restore_state_data(self) -> RestoredExtraData | None:
+        """Store a running raise, unlike the attributes this also works while unavailable."""
+        if self._raise is None:
+            return None
+        return RestoredExtraData({
+            "temperature": self._raise["temperature"],
+            "previous": self._raise["previous"],
+            "until": self._raise["until"].isoformat(),
+        })
+
     async def _async_restore_raise(self) -> None:
         """Remember a raise across a restart as long as Controme still reports its value."""
-        last_state = await self.async_get_last_state()
-        if last_state is None:
+        stored = await self.async_get_last_extra_data()
+        if stored is None:
             return
-        attributes = last_state.attributes
-        temperature = to_float(attributes.get(ATTR_TEMPERATURE))
-        previous = to_float(attributes.get("raise_previous_target"))
+        data = stored.as_dict()
+        temperature = to_float(data.get("temperature"))
+        previous = to_float(data.get("previous"))
         try:
-            until = datetime.fromisoformat(attributes.get("raise_until"))
+            until = datetime.fromisoformat(data.get("until"))
         except (TypeError, ValueError):
             return
         if temperature is None or previous is None or temperature != self._attr_target_temperature:
             return
-        self._raise = {"temperature": temperature, "previous": previous, "until": until, "since": until}
+        self._raise = {"temperature": temperature, "previous": previous, "until": until, "since": dt_util.utcnow()}
         self.async_write_ha_state()

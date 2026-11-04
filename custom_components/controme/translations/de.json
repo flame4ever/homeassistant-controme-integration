@@ -153,7 +153,7 @@
         },
         "reset_temporary_temperature": {
             "name": "Temporäre Temperatur zurücksetzen",
-            "description": "Beendet eine temporäre Temperatur der ausgewählten Controme-Räume, indem die von Controme gemeldete dauerhafte Solltemperatur erneut gesendet wird, jeden Raum einzeln. Funktioniert nur, wenn die Controme-Firmware die dauerhafte Solltemperatur meldet; sonst wird nichts gesendet und ein Fehler angezeigt."
+            "description": "Beendet eine temporäre Temperatur der ausgewählten Controme-Räume, indem die von Controme gemeldete dauerhafte Solltemperatur oder sonst der Wert vor einer von dieser Integration gemerkten Erhöhung erneut gesendet wird, jeden Raum einzeln. Ist keiner der beiden Werte bekannt, wird nichts gesendet und ein Fehler angezeigt."
         },
         "activate_scene": {
             "name": "Szene aktivieren",
@@ -210,6 +210,9 @@
         "panel_no_temporary": {
             "message": "In diesem Raum läuft keine vorübergehende Temperatur. Es wurde nichts gesendet."
         },
+        "panel_value_changed": {
+            "message": "Der Wert dieses Raums hat sich inzwischen geändert. Es wurde nichts gesendet, bitte prüfen und erneut versuchen."
+        },
         "panel_room_unavailable": {
             "message": "Dieser Raum ist gerade nicht verfügbar. Es wurde nichts gesendet."
         },
@@ -220,7 +223,7 @@
             "message": "Dieser Raum ist für Änderungen aus dem Panel nicht freigegeben (siehe Controme-Optionen). Es wurde nichts gesendet."
         },
         "temporary_reset_unavailable": {
-            "message": "Die temporäre Temperatur von Raum-ID {room_id} kann nicht zurückgesetzt werden, weil Controme keine dauerhafte Solltemperatur meldet. Es wurde nichts gesendet; setzen Sie die Temperatur stattdessen normal."
+            "message": "Die temporäre Temperatur von Raum-ID {room_id} kann nicht zurückgesetzt werden, weil Controme keine dauerhafte Solltemperatur meldet und keine Erhöhung gemerkt ist. Es wurde nichts gesendet; setzen Sie die Temperatur stattdessen normal."
         }
     }
 }

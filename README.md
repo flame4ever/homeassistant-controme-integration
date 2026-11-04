@@ -137,7 +137,7 @@ Please note:
 - The duration is only approximate. In a test the temporary value ended earlier than requested.
 - Setting the temperature normally (`climate.set_temperature`) ends the temporary value.
 - The Controme API reports no status of the temporary mode (no end time, no permanent target temperature). The new value is shown right away and confirmed by a refresh about 10 seconds later. The attributes `temporary_mode`, `temporary_until` and `permanent_target_temperature` only appear if a Controme firmware reports these documented fields.
-- To end a temporary temperature, use `controme.reset_temporary_temperature` (only with firmwares that report the permanent target temperature) or set the temperature normally.
+- To end a temporary temperature, use `controme.reset_temporary_temperature` (with firmwares that report the permanent target temperature, or for a raise with a duration that this integration remembers) or set the temperature normally.
 
 ```yaml
 action: controme.set_temporary_temperature
@@ -149,9 +149,9 @@ data:
 ```
 
 ### `controme.reset_temporary_temperature`
-Ends a temporary temperature of the selected Controme climate entities, one request per room. Controme has no reset call, but a normal target temperature ends the temporary value; so the service sends the permanent target temperature that Controme reports for the room (`perm_solltemperatur`) again. The permanent value itself does not change.
+Ends a temporary temperature of the selected Controme climate entities, one request per room. Controme has no reset call, but a normal target temperature ends the temporary value; so the service sends the permanent target temperature that Controme reports for the room (`perm_solltemperatur`) again, or else the value before a raise with a duration that this integration remembers. The permanent value itself does not change.
 - No fields.
-- If Controme does not report a permanent target temperature for the room, nothing is sent and an error is shown. The tested firmware does not report it, so there the service always shows this error; set the temperature normally instead.
+- If neither of the two values is known, nothing is sent and an error is shown. The tested firmware does not report the permanent target temperature, so there this happens unless a remembered raise is running; set the temperature normally instead.
 - If Controme reports that the room has no temporary temperature, nothing is sent.
 
 ```yaml
@@ -195,7 +195,8 @@ data:
 - Several Controme systems with the same haus_id are not supported. The IDs of devices and entities are built from haus_id, floor and room, so a second system with the same haus_id would collide with the first one. The haus_id (usually 1, sometimes 2) is entered during setup.
 - The HVAC mode (Controme operation mode) cannot be switched from Home Assistant. The firmware tested rejects the documented API call for it (HTTP 400).
 - Controme scenes can only be activated if they contain exactly one room (see `controme.activate_scene`). Scenes for several rooms or all rooms are refused, there are no scene entities.
-- The duration of a temporary temperature is only approximate, and the API reports no status of the temporary mode. `controme.reset_temporary_temperature` only works with firmwares that report the permanent target temperature; setting the temperature normally always ends it.
+- The duration of a temporary temperature is only approximate, and the API reports no status of the temporary mode. `controme.reset_temporary_temperature` needs a permanent target temperature reported by the firmware or a remembered raise; setting the temperature normally always ends it.
+- A raise remembers the target it found as the value to return to. On the tested firmware a temporary value set outside this integration (a scene, the Controme interface, a service call without duration) cannot be recognized, so ending a later raise then returns to that temporary value as the permanent target. The confirmation shows the value before anything is sent.
 - Heating programs (schedules) cannot be switched or shown: the API has no call for it. Scenes are the alternative.
 - CPU load, temperature and uptime of the Controme system are not available through the API. Software and hardware version are only shown if the firmware reports them.
 - The valve position cannot tell relay outputs (0/1) from valve positions (0-100); the meaning depends on the Controme hardware. Outputs are read only, they cannot be set.

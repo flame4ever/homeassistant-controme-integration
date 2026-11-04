@@ -209,7 +209,7 @@ export const WRITE_IDLE = Object.freeze({ phase: "idle" });
  *
  * context: { allowed, available, busy, base, min, max, duration, renew }
  * renew: the value of a running raise may be sent again, with another duration.
- * Returns { state, send }; send is { temperature, duration }, { action } or null.
+ * Returns { state, send }; send is { temperature, duration }, { action, temperature } or null.
  */
 export function writeReducer(state, event, context) {
   const keep = { state, send: null };
@@ -239,7 +239,7 @@ export function writeReducer(state, event, context) {
       if (phase !== "confirm") return keep;
       if (state.action) {
         if (!context.allowed || !context.available || context.busy) return { state: context.busy ? state : WRITE_IDLE, send: null };
-        return { state: { phase: "sending", value: state.value }, send: { action: state.action } };
+        return { state: { phase: "sending", value: state.value }, send: { action: state.action, temperature: state.value } };
       }
       const valid =
         context.allowed &&
@@ -1807,7 +1807,9 @@ export class ContromePanel extends Base {
   _setDuration(entityId, minutes) {
     this._durations.set(entityId, minutes);
     const room = this._roomOf(entityId);
-    if (room && this._editing.has(entityId) && runningRaise(room, Date.now())) {
+    // A value set elsewhere outside the range of the slider cannot be renewed here
+    const range = room && this._raiseRange(room);
+    if (range && this._editing.has(entityId) && runningRaise(room, Date.now()) && room.target >= range.min && room.target <= range.max) {
       this._dispatchWrite(entityId, { type: "drag", value: room.target });
       this._dispatchWrite(entityId, { type: "release" });
     }
@@ -1971,9 +1973,6 @@ export class ContromePanel extends Base {
     }
     const running = runningRaise(room, Date.now());
     const raise = this._raiseHtml(room, true);
-    if (range.max <= range.min) {
-      return `${raise}<div class="card-note"><span>${escapeHtml(texts.maxReached)}</span></div>`;
-    }
     const duration = this._durationOf(room.climateId);
     const options = DURATIONS.map(
       (minutes) => `<button type="button" data-action="duration" data-room="${escapeHtml(room.climateId)}" data-minutes="${minutes}"
@@ -1997,6 +1996,9 @@ export class ContromePanel extends Base {
           </div>
         </div>`
       : "";
+    if (range.max <= range.min) {
+      return `${raise}<div class="card-note"><span>${escapeHtml(texts.maxReached)}</span></div>${question}${error}`;
+    }
     const chips = !running || this._editing.has(room.climateId) || (state.phase === "confirm" && !state.action)
       ? `<div class="duration" role="group" aria-label="${escapeHtml(texts.duration)}">
       <div class="duration-label">${escapeHtml(texts.duration)}</div>
@@ -2073,7 +2075,7 @@ export class ContromePanel extends Base {
     try {
       await this._hass.callWS(
         result.send.action
-          ? { type: `controme/panel/${result.send.action}_temporary_temperature`, entity_id: entityId }
+          ? { type: `controme/panel/${result.send.action}_temporary_temperature`, entity_id: entityId, temperature: result.send.temperature }
           : {
               type: "controme/panel/set_temporary_temperature",
               entity_id: entityId,

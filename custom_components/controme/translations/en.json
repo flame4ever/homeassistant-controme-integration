@@ -153,7 +153,7 @@
         },
         "reset_temporary_temperature": {
             "name": "Reset temporary temperature",
-            "description": "Ends a temporary temperature of the selected Controme rooms by sending the permanent target temperature reported by Controme again, each room separately. Only works if the Controme firmware reports the permanent target temperature; otherwise nothing is sent and an error is shown."
+            "description": "Ends a temporary temperature of the selected Controme rooms by sending the permanent target temperature reported by Controme again, or else the value before a raise this integration remembers, each room separately. If neither value is known, nothing is sent and an error is shown."
         },
         "activate_scene": {
             "name": "Activate scene",
@@ -210,6 +210,9 @@
         "panel_no_temporary": {
             "message": "No temporary temperature is running in this room. Nothing was sent."
         },
+        "panel_value_changed": {
+            "message": "The value of this room changed in the meantime. Nothing was sent, please check it and try again."
+        },
         "panel_room_unavailable": {
             "message": "This room is currently not available. Nothing was sent."
         },
@@ -220,7 +223,7 @@
             "message": "This room is not released for changes from the panel (see the Controme options). Nothing was sent."
         },
         "temporary_reset_unavailable": {
-            "message": "The temporary temperature of room ID {room_id} cannot be reset, because Controme does not report a permanent target temperature. Nothing was sent; set the temperature normally instead."
+            "message": "The temporary temperature of room ID {room_id} cannot be reset, because neither Controme reports a permanent target temperature nor a raise is remembered. Nothing was sent; set the temperature normally instead."
         }
     }
 }
