@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Nothing may leave this page: no connections, only files of this server and inline code -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; font-src 'none'">
+<title>Controme panel preview</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #f8fafc; }
+</style>
+</head>
+<body>
+<controme-panel></controme-panel>
+<script type="module">
+// Offline preview of the dashboard panel with a mock hass object and made-up data.
+// Serve the repository root from localhost (py -3.13 -m http.server --bind 127.0.0.1 8765),
+// then open /tests/panel_preview.html with these optional query parameters:
+//   view=rooms|pro|timelapse   mode=compact   dark=1   lang=en
+//   allow=all|none             valves=mean|none   history=error   write=error
+//   frame=0..288               extras=0 (leave out the edge-case floor)
+//   expand=none                confirm=1 (rooms view: open a confirmation in the allowed room)
+// Calls of the panel are recorded in window.__panelCalls, nothing is sent anywhere.
+import { ContromePanel } from "../custom_components/controme/frontend/controme-panel.js";
+
+const params = new URLSearchParams(location.search);
+const view = params.get("view") ?? "rooms";
+const NOW = new Date(2026, 9, 15, 9, 20, 0).getTime();
+Date.now = () => NOW;
+const SLOT_MS = 5 * 60 * 1000;
+const SLOTS = 288;
+const WINDOW_START = NOW - SLOTS * SLOT_MS;
+// The frame of the reference values below: Wed 21:08
+const REFERENCE_SLOT = 142;
+
+window.__panelCalls = [];
+const forbidden = (name) => () => {
+  window.__panelCalls.push({ forbidden: name });
+  throw new Error(`${name} is not available in the preview`);
+};
+window.fetch = forbidden("fetch");
+window.XMLHttpRequest = forbidden("XMLHttpRequest");
+window.WebSocket = forbidden("WebSocket");
+
+// r: current/target in the room view, p: current/target/offset in the PRO view,
+// t: current/target and valve values at the reference frame of the time-lapse
+const FLOORS = [
+  { id: 1, name: "EG", rooms: [
+    { id: 11, name: "Wohnzimmer", icon: "sofa", r: [22.1, 23.3], p: [20.7, 22, 0.8], t: [22.3, 22, [45, 40, 100]], outputs: { 1: 75, 2: 80, 3: 100 } },
+    { id: 12, name: "WC", icon: "toilette", r: [23.0, 23.0], p: [21.4, 23, 0.8], t: [22.5, 22.5, [55]], outputs: { 4: 40 } },
+    { id: 13, name: "Gang", icon: "schuhe", r: [19.2, 19.0], p: [17.6, 19, 0.7], t: [18.4, 19, [100]], outputs: { 5: 100 } },
+    { id: 14, name: "Küche", icon: "punkte", r: [21.0, 21.0], p: [19.7, 21, 0.7], t: [21, 21, [100, 100]], outputs: { 6: 100, 7: 100 } },
+    { id: 15, name: "Esszimmer", icon: "desk", r: [22.5, 22.5], p: [20.7, 22.5, 0.7], t: [22.5, 22.5, [60, 70]], outputs: { 8: 85, 9: 90 } },
+  ] },
+  { id: 2, name: "OG", rooms: [
+    { id: 21, name: "Schlafzimmer", icon: "bett", r: [18.1, 18.0], p: [17.9, 18, 0.6], t: [18.6, 18, [0]], outputs: { 10: 0 } },
+    { id: 22, name: "Bad", icon: "dusche", r: [25.8, 26.0], p: [25.5, 26, 0.3], t: [25.9, 26, [100]], outputs: { 11: 99 } },
+    { id: 23, name: "Kinderzimmer 1", icon: "spiel", r: [20.1, 20.0], p: [20, 20, 0.5], t: [21.3, 20, [0]], outputs: { 12: 0 } },
+    { id: 24, name: "Kaminzimmer", icon: "sofa", r: [24.3, 24.0], p: [24, 24, 0.5], t: [24.6, 24, [5, 5]], outputs: { 13: 0, 14: 25 } },
+    { id: 25, name: "Arbeitszimmer", icon: "desk", r: [21.0, 21.0], p: [20.8, 21, 0.4], t: [21, 21, [100]], outputs: { 15: 100 } },
+  ] },
+  { id: 3, name: "KG", rooms: [
+    { id: 31, name: "Kinoraum", icon: "punkte", r: [16.4, 16.5], p: [16.4, 16.5, 0.2], t: [16.4, 16.5, [100]], outputs: { 16: 100 } },
+    { id: 32, name: "Sauna", icon: "dusche", r: [25.5, 26.0], p: [25.5, 26, 0.2], t: [25.5, 26, [100]], outputs: { 17: 100 } },
+    { id: 33, name: "Spielzimmer", icon: "spiel", r: [12.2, 15.0], p: [12.2, 15, 0], t: [12.2, 15, [0]], outputs: { 18: 0 } },
+    { id: 34, name: "Hobbyraum", icon: "desk", r: [12.3, 15.0], p: [12.3, 15, 0], t: [12.3, 15, [0]], outputs: { 19: 0 } },
+  ] },
+];
+// Edge cases: the only room without valve history gaps, outputs, offset or data
+const EXTRA_FLOOR = { id: 4, name: "Sonderfälle", rooms: [
+  { id: 41, name: "Testraum (ßÜÖÄüöä)", icon: "unbekannt", r: [21.7, 21.0], p: [21.7, 21, 0.14], t: [21.7, 21, []], outputs: null },
+  { id: 42, name: "Flur ohne Ausgänge", icon: "stufen", r: [20.5, 20.0], p: [20.5, 20, -0.3], t: [20.5, 20, []], outputs: null },
+  { id: 43, name: "Keller mit Rücklauf", icon: null, r: [19.5, 20.0], p: [19.5, 20, 0.3], t: [19.5, 20, [50]], outputs: { " 20": 25, 21: 0, 22: 1 }, returns: { "Rücklauf Keller": 31.37, "Keller RL 2": 28.5 } },
+  { id: 44, name: "Ohne Offset", icon: "bett", r: [20.0, 20.5], p: [20, 20.5, null], t: [20, 20.5, []], outputs: null, gaps: true },
+  { id: 45, name: "Nicht erreichbar", icon: "sofa", unavailable: true, r: [null, null], p: [null, null, null], t: [null, null, []], outputs: { 23: 0 } },
+] };
+if (params.get("extras") !== "0") FLOORS.push(EXTRA_FLOOR);
+
+const dataset = view === "pro" ? "p" : view === "timelapse" ? "t" : "r";
+const entities = {};
+const states = {};
+const devices = {};
+const series = {};
+const roomEntity = (room) => `climate.controme_r${room.id}`;
+
+function addState(entityId, deviceId, translationKey, state, attributes = {}) {
+  entities[entityId] = { entity_id: entityId, device_id: deviceId, platform: "controme", translation_key: translationKey };
+  states[entityId] = { entity_id: entityId, state: String(state), attributes, last_updated: "2026-10-15T07:20:00+00:00" };
+}
+
+function wave(i, seed) {
+  return Math.sin((i + seed * 7) / 11) * 0.12 + Math.sin((i + seed * 3) / 37) * 0.25;
+}
+
+function valveProfile(i) {
+  // Open during the day, nearly closed at night, opening again in the morning
+  const hour = (9 + 20 / 60 + (i * 5) / 60) % 24;
+  if (hour >= 21.6 || hour < 6) return 0.06;
+  if (hour >= 6 && hour < 8) return 0.9;
+  return 1;
+}
+
+function addSeries(entityId, valueAt) {
+  series[entityId] = Array.from({ length: SLOTS }, (_unused, i) => valueAt(i));
+}
+
+const valveMode = params.get("valves");
+FLOORS.forEach((floor, floorIndex) => {
+  for (const room of floor.rooms) {
+    const deviceId = `device_${room.id}`;
+    const climateId = roomEntity(room);
+    devices[deviceId] = { id: deviceId, name: room.name, name_by_user: null };
+    const [current, target, offset] = room[dataset];
+    const [proCurrent, proTarget, proOffset] = room.p;
+    const attributes = {
+      friendly_name: room.name,
+      min_temp: 5,
+      max_temp: 30,
+      target_temp_step: 0.5,
+      floor_id: floor.id,
+      floor_index: floorIndex,
+      floor_name: floor.name,
+      room_id: room.id,
+    };
+    if (room.icon) attributes.room_icon = room.icon;
+    if (room.outputs) {
+      attributes.outputs = Object.fromEntries(Object.entries(room.outputs).map(([key, value]) => [key.trim(), value]));
+    }
+    if (!room.unavailable) {
+      attributes.current_temperature = current;
+      attributes.temperature = target;
+      attributes.current_humidity = 48;
+    }
+    addState(climateId, deviceId, null, room.unavailable ? "unavailable" : "heat", attributes);
+    const prefix = `sensor.controme_r${room.id}`;
+    const usable = (value) => (room.unavailable || value === null || value === undefined ? "unavailable" : value);
+    addState(`${prefix}_temperature`, deviceId, "current", usable(dataset === "p" ? proCurrent : current));
+    addState(`${prefix}_target`, deviceId, "target", usable(dataset === "p" ? proTarget : target));
+    if (proOffset !== null || room.unavailable) addState(`${prefix}_offset`, deviceId, "total_offset", usable(proOffset));
+    if (!room.unavailable && proOffset !== null) {
+      addState(`${prefix}_control_deviation`, deviceId, "control_deviation", (proCurrent - proTarget + proOffset).toFixed(2));
+    }
+    for (const [name, value] of Object.entries(room.returns ?? {})) {
+      const returnId = `${prefix}_return_${Object.keys(room.returns).indexOf(name) || ""}`.replace(/_$/, "");
+      addState(returnId, deviceId, "return", value, { friendly_name: `${room.name} ${name}` });
+    }
+    const [tCurrent, tTarget, tValves] = room.t;
+    if (tCurrent !== null) {
+      const gap = (i) => room.gaps && i >= 60 && i < 120;
+      addSeries(`${prefix}_temperature`, (i) => (gap(i) ? null : Math.round((tCurrent + wave(i - REFERENCE_SLOT, room.id)) * 100) / 100));
+      addSeries(`${prefix}_target`, (i) => (gap(i) ? null : tTarget));
+    }
+    const keys = Object.keys(room.outputs ?? {});
+    if (valveMode !== "none" && keys.length) {
+      if (valveMode === "mean" || keys.length !== tValves.length) {
+        addState(`${prefix}_valve`, deviceId, "valve", Object.values(room.outputs).reduce((a, b) => a + b, 0) / keys.length);
+        const mean = tValves.reduce((a, b) => a + b, 0) / (tValves.length || 1);
+        addSeries(`${prefix}_valve`, (i) => Math.round(mean * valveProfile(i) / valveProfile(REFERENCE_SLOT)));
+      } else {
+        keys.forEach((key, index) => {
+          const outputId = `${prefix}_output_${key.trim()}`;
+          addState(outputId, deviceId, "output", room.outputs[key]);
+          addSeries(outputId, (i) => Math.round(tValves[index] * valveProfile(i) / valveProfile(REFERENCE_SLOT)));
+        });
+      }
+    }
+  }
+});
+
+const allRooms = FLOORS.flatMap((floor) => floor.rooms);
+const allow = params.get("allow");
+let writeEntities = allRooms
+  .filter((room) => room.id === 11 || room.id === 41)
+  .map(roomEntity);
+if (allow === "all") writeEntities = allRooms.filter((room) => !room.unavailable).map(roomEntity);
+if (allow === "none") writeEntities = [];
+
+const panel = document.querySelector("controme-panel");
+const hass = {
+  language: params.get("lang") ?? "de",
+  locale: { language: params.get("lang") ?? "de" },
+  themes: { darkMode: params.get("dark") === "1" },
+  user: { name: "Dora", is_admin: true },
+  entities,
+  devices,
+  states,
+  async callWS(message) {
+    window.__panelCalls.push(message);
+    switch (message.type) {
+      case "controme/panel/config":
+        return { write_entities: writeEntities };
+      case "controme/panel/set_temporary_temperature":
+        if (params.get("write") === "error") {
+          throw { code: "service_validation_error", message: "Mock: refused", translation_key: "panel_write_not_allowed" };
+        }
+        // Like the integration: the new target shows up some seconds later
+        setTimeout(() => {
+          const old = hass.states[message.entity_id];
+          hass.states = {
+            ...hass.states,
+            [message.entity_id]: { ...old, attributes: { ...old.attributes, temperature: message.temperature } },
+          };
+          panel.hass = { ...hass };
+        }, 1500);
+        return null;
+      case "recorder/statistics_during_period": {
+        if (params.get("history") === "error") {
+          throw { code: "unknown_command", message: "Unknown command." };
+        }
+        const result = {};
+        for (const id of message.statistic_ids) {
+          if (!series[id]) continue;
+          result[id] = series[id]
+            .map((mean, i) => ({ start: WINDOW_START + i * SLOT_MS, end: WINDOW_START + (i + 1) * SLOT_MS, mean }))
+            .filter((row) => row.mean !== null);
+        }
+        return result;
+      }
+      default:
+        throw { code: "unknown_command", message: `Unknown command ${message.type}` };
+    }
+  },
+  callService: forbidden("callService"),
+};
+
+// The panel navigates with pushState, here this only changes the route of the mock
+const segments = { rooms: "raeume", pro: "pro", timelapse: "zeitraffer" };
+history.pushState = (_state, _title, url) => {
+  window.__panelCalls.push({ navigate: url });
+  panel.route = { prefix: "/controme-dashboard", path: `/${String(url).split("/").pop()}` };
+};
+if (params.get("mode") === "compact") {
+  localStorage.setItem("controme-panel-mode", "compact");
+} else {
+  localStorage.setItem("controme-panel-mode", "expert");
+}
+panel.narrow = window.innerWidth < 768 && params.get("narrow") !== "0";
+panel.route = { prefix: "/controme-dashboard", path: `/${segments[view] ?? "raeume"}` };
+panel.panel = { url_path: "controme-dashboard" };
+panel.hass = hass;
+// The panel reads the stored mode when it is created
+panel._mode = params.get("mode") === "compact" ? "compact" : "expert";
+window.__panel = panel;
+window.__hass = hass;
+window.__ContromePanel = ContromePanel;
+window.dispatchEvent(new Event("preview-ready"));
+</script>
+</body>
+</html>

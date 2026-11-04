@@ -1,7 +1,862 @@
-// Controme dashboard panel, replaced by the real views in the next commits.
+// Controme dashboard panel: a single file, no dependencies, no external requests.
+// Icon paths are from Material Design Icons (Apache License 2.0).
+// The panel only reads Home Assistant states; its only write path is the WebSocket
+// command controme/panel/set_temporary_temperature, which the integration checks
+// against the allowlist of the config entry.
+
+const STORAGE_MODE = "controme-panel-mode";
+const MODE_COMPACT = "compact";
+const MODE_EXPERT = "expert";
+const VIEW_ROOMS = "rooms";
+const VIEW_PRO = "pro";
+const VIEW_TIMELAPSE = "timelapse";
+const ROUTE_SEGMENTS = { [VIEW_ROOMS]: "raeume", [VIEW_PRO]: "pro", [VIEW_TIMELAPSE]: "zeitraffer" };
+const DEFAULT_PREFIX = "/controme-dashboard";
+const CONFIG_PATH = "/config/integrations/integration/controme";
+
+// Temperature scale of the bars in °C
+export const SCALE_MIN = 15;
+export const SCALE_MAX = 30;
+// "Kurz wärmer": from the current target up to this many Kelvin higher, never above 30 °C
+export const RAISE_MAX_KELVIN = 5;
+export const ABSOLUTE_MAX_TEMP = 30;
+export const TEMP_STEP = 0.5;
+export const DURATIONS = [30, 60, 120, 180];
+export const DEFAULT_DURATION = 120;
+export const PENDING_TIMEOUT_MS = 30000;
+
+// Border color of a room card by its current temperature
+export const FRAME_STOPS = [
+  [18.1, [0x3f, 0x8e, 0x96]],
+  [19.2, [0x4f, 0x88, 0x50]],
+  [20.1, [0x82, 0x90, 0x67]],
+  [21.0, [0x81, 0x8e, 0x64]],
+  [22.1, [0x89, 0x96, 0x70]],
+  [22.5, [0xab, 0xb9, 0x75]],
+  [23.0, [0xd6, 0xc8, 0x74]],
+  [24.3, [0xaa, 0x4e, 0x48]],
+  [25.8, [0xa0, 0x3d, 0x61]],
+];
+
+const isNumber = (value) => typeof value === "number" && Number.isFinite(value);
+
+/** Convert a Home Assistant value to a number, null if it is none. */
+export function toNumber(value) {
+  if (isNumber(value)) return value;
+  if (typeof value !== "string" || value.trim() === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+/** Position of a temperature on the 15-30 °C scale in percent, clamped; null without a value. */
+export function scalePercent(temperature) {
+  if (!isNumber(temperature)) return null;
+  const percent = ((temperature - SCALE_MIN) / (SCALE_MAX - SCALE_MIN)) * 100;
+  return Math.min(100, Math.max(0, percent));
+}
+
+/** Effective target = target - total offset (2 decimals), null if one of them is missing. */
+export function effectiveTarget(target, offset) {
+  if (!isNumber(target) || !isNumber(offset)) return null;
+  return Math.round((target - offset) * 100) / 100;
+}
+
+/** Border color for a current temperature as #rrggbb, interpolated; null without a value. */
+export function frameColor(temperature) {
+  if (!isNumber(temperature)) return null;
+  const stops = FRAME_STOPS;
+  let rgb = stops[stops.length - 1][1];
+  if (temperature <= stops[0][0]) {
+    rgb = stops[0][1];
+  } else {
+    for (let index = 1; index < stops.length; index += 1) {
+      const [upper, upperRgb] = stops[index];
+      if (temperature <= upper) {
+        const [lower, lowerRgb] = stops[index - 1];
+        const ratio = (temperature - lower) / (upper - lower);
+        rgb = lowerRgb.map((channel, i) => Math.round(channel + (upperRgb[i] - channel) * ratio));
+        break;
+      }
+    }
+  }
+  return `#${rgb.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** The range of the "Kurz wärmer" slider for the current target, null without a target. */
+export function sliderRange(target, maxTemp = ABSOLUTE_MAX_TEMP) {
+  if (!isNumber(target)) return null;
+  const limit = Math.min(isNumber(maxTemp) ? maxTemp : ABSOLUTE_MAX_TEMP, ABSOLUTE_MAX_TEMP);
+  return { min: target, max: Math.max(target, Math.min(target + RAISE_MAX_KELVIN, limit)) };
+}
+
+/** Round to steps of 0.5 and clamp into min..max, staying on a step inside the range. */
+export function clampToStep(value, min, max) {
+  const low = Math.ceil(min / TEMP_STEP) * TEMP_STEP;
+  const high = Math.floor(max / TEMP_STEP) * TEMP_STEP;
+  const rounded = Math.round(value / TEMP_STEP) * TEMP_STEP;
+  if (high < low) return min;
+  return Math.min(high, Math.max(low, rounded));
+}
+
+/** Position of a value in a range from 0 to 1. */
+export function ratioFromValue(value, range) {
+  if (!range || range.max <= range.min) return 0;
+  return Math.min(1, Math.max(0, (value - range.min) / (range.max - range.min)));
+}
+
+/** The slider value for a pointer position from 0 to 1. */
+export function valueFromRatio(ratio, range) {
+  const bounded = Math.min(1, Math.max(0, ratio));
+  return clampToStep(range.min + bounded * (range.max - range.min), range.min, range.max);
+}
+
+export const WRITE_IDLE = Object.freeze({ phase: "idle" });
+
+/**
+ * State machine of the write UI of one room. Only the event "confirm" in the phase
+ * "confirm" can return something to send. Releasing the slider, the keyboard, timeouts
+ * or new states never send anything.
+ *
+ * context: { allowed, available, busy, base, min, max, duration }
+ * Returns { state, send }; send is { temperature, duration } or null.
+ */
+export function writeReducer(state, event, context) {
+  const keep = { state, send: null };
+  const { phase } = state;
+  const editable = phase === "idle" || phase === "drag" || phase === "confirm" || phase === "error";
+  switch (event.type) {
+    case "drag":
+      if (!editable || !context.allowed || !context.available) return keep;
+      return { state: { phase: "drag", value: event.value }, send: null };
+    case "step": {
+      if (!editable || !context.allowed || !context.available) return keep;
+      const current = isNumber(state.value) ? state.value : context.base;
+      const value = clampToStep(current + event.delta, context.min, context.max);
+      return { state: { phase: "drag", value }, send: null };
+    }
+    case "release":
+      if (phase !== "drag") return keep;
+      if (state.value === context.base) return { state: WRITE_IDLE, send: null };
+      return { state: { phase: "confirm", value: state.value }, send: null };
+    case "cancel":
+      return editable ? { state: WRITE_IDLE, send: null } : keep;
+    case "confirm": {
+      if (phase !== "confirm") return keep;
+      const valid =
+        context.allowed &&
+        context.available &&
+        !context.busy &&
+        state.value !== context.base &&
+        state.value >= context.min &&
+        state.value <= context.max &&
+        DURATIONS.includes(context.duration);
+      if (!valid) return { state: context.busy ? state : WRITE_IDLE, send: null };
+      return {
+        state: { phase: "sending", value: state.value },
+        send: { temperature: state.value, duration: context.duration },
+      };
+    }
+    case "sent":
+      return phase === "sending" ? { state: { phase: "pending", value: state.value }, send: null } : keep;
+    case "failed":
+      return phase === "sending" ? { state: { phase: "error", message: event.message }, send: null } : keep;
+    case "target":
+      return phase === "pending" && event.value === state.value ? { state: WRITE_IDLE, send: null } : keep;
+    case "timeout":
+      return phase === "pending" ? { state: WRITE_IDLE, send: null } : keep;
+    default:
+      return keep;
+  }
+}
+
+const UNUSABLE = new Set(["unavailable", "unknown"]);
+
+/** The number of an entity state, null if it is unavailable or none. */
+export function stateNumber(hass, entityId) {
+  const stateObj = entityId ? hass.states[entityId] : undefined;
+  if (!stateObj || UNUSABLE.has(stateObj.state)) return null;
+  return toNumber(stateObj.state);
+}
+
+/**
+ * The rooms of the integration from the entity registry, never from entity names:
+ * platform "controme", grouped by device, the role comes from translation_key.
+ */
+export function collectRooms(hass) {
+  const entries = Object.values(hass.entities ?? {}).filter((entry) => entry.platform === "controme");
+  const rooms = new Map();
+  for (const entry of entries) {
+    if (!entry.entity_id.startsWith("climate.")) continue;
+    const stateObj = hass.states[entry.entity_id];
+    const device = entry.device_id ? hass.devices?.[entry.device_id] : undefined;
+    const attributes = stateObj?.attributes ?? {};
+    rooms.set(entry.device_id ?? entry.entity_id, {
+      key: entry.entity_id,
+      climateId: entry.entity_id,
+      name: device?.name_by_user ?? device?.name ?? attributes.friendly_name ?? entry.entity_id,
+      attributes,
+      available: Boolean(stateObj) && !UNUSABLE.has(stateObj.state),
+      current: toNumber(attributes.current_temperature),
+      target: toNumber(attributes.temperature),
+      maxTemp: toNumber(attributes.max_temp),
+      floorId: attributes.floor_id ?? null,
+      floorIndex: toNumber(attributes.floor_index),
+      floorName: typeof attributes.floor_name === "string" ? attributes.floor_name : "",
+      roomId: attributes.room_id ?? null,
+      icon: attributes.room_icon ?? null,
+      outputs: attributes.outputs && typeof attributes.outputs === "object" ? attributes.outputs : null,
+      sensors: {},
+      returns: [],
+      outputSensors: [],
+    });
+  }
+  for (const entry of entries) {
+    const room = rooms.get(entry.device_id);
+    if (!room || entry.entity_id.startsWith("climate.")) continue;
+    if (entry.translation_key === "return") room.returns.push(entry.entity_id);
+    else if (entry.translation_key === "output") room.outputSensors.push(entry.entity_id);
+    else if (entry.translation_key) room.sensors[entry.translation_key] = entry.entity_id;
+  }
+  return [...rooms.values()].map((room) => {
+    room.returns.sort(naturalCompare);
+    room.outputSensors.sort(naturalCompare);
+    return room;
+  });
+}
+
+const naturalCompare = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true });
+
+/** Group rooms by floor in the order of /temps/, the rooms of a floor by their ID. */
+export function groupFloors(rooms) {
+  const floors = new Map();
+  for (const room of rooms) {
+    const key = String(room.floorId);
+    if (!floors.has(key)) {
+      floors.set(key, { key, name: room.floorName, index: room.floorIndex, rooms: [] });
+    }
+    floors.get(key).rooms.push(room);
+  }
+  const position = (floor) => (floor.index === null ? Number.MAX_SAFE_INTEGER : floor.index);
+  const sorted = [...floors.values()].sort((a, b) => position(a) - position(b));
+  for (const floor of sorted) {
+    floor.rooms.sort((a, b) => naturalCompare(a.roomId ?? a.name, b.roomId ?? b.name));
+  }
+  return sorted;
+}
+
+const TEXTS = {
+  de: {
+    rooms: "Räume",
+    pro: "Räume PRO",
+    timelapse: "Zeitraffer",
+    config: "Konfiguration",
+    compact: "Kompakt",
+    expert: "Experte",
+    menu: "Menü",
+    viewMode: "Ansicht",
+    loading: "Daten werden geladen …",
+    noRooms: "Keine Controme-Räume gefunden.",
+  },
+  en: {
+    rooms: "Rooms",
+    pro: "Rooms PRO",
+    timelapse: "Time-lapse",
+    config: "Configuration",
+    compact: "Compact",
+    expert: "Expert",
+    menu: "Menu",
+    viewMode: "View",
+    loading: "Loading data …",
+    noRooms: "No Controme rooms found.",
+  },
+};
+
+const ICON_PATHS = {
+  grid: "M3 11H11V3H3M5 5H9V9H5M13 21H21V13H13M15 15H19V19H15M3 21H11V13H3M5 15H9V19H5M13 3V11H21V3M19 9H15V5H19Z",
+  list: "M7,5H21V7H7V5M7,13V11H21V13H7M4,4.5A1.5,1.5 0 0,1 5.5,6A1.5,1.5 0 0,1 4,7.5A1.5,1.5 0 0,1 2.5,6A1.5,1.5 0 0,1 4,4.5M4,10.5A1.5,1.5 0 0,1 5.5,12A1.5,1.5 0 0,1 4,13.5A1.5,1.5 0 0,1 2.5,12A1.5,1.5 0 0,1 4,10.5M7,19V17H21V19H7M4,16.5A1.5,1.5 0 0,1 5.5,18A1.5,1.5 0 0,1 4,19.5A1.5,1.5 0 0,1 2.5,18A1.5,1.5 0 0,1 4,16.5Z",
+  history: "M13.5,8H12V13L16.28,15.54L17,14.33L13.5,12.25V8M13,3A9,9 0 0,0 4,12H1L4.96,16.03L9,12H6A7,7 0 0,1 13,5A7,7 0 0,1 20,12A7,7 0 0,1 13,19C11.07,19 9.32,18.21 8.06,16.94L6.64,18.36C8.27,20 10.5,21 13,21A9,9 0 0,0 22,12A9,9 0 0,0 13,3",
+  chevronDown: "M7.41,8.58L12,13.17L16.59,8.58L18,10L12,16L6,10L7.41,8.58Z",
+  chevronUp: "M7.41,15.41L12,10.83L16.59,15.41L18,14L12,8L6,14L7.41,15.41Z",
+  chevronDoubleDown: "M16.59,5.59L18,7L12,13L6,7L7.41,5.59L12,10.17L16.59,5.59M16.59,11.59L18,13L12,19L6,13L7.41,11.59L12,16.17L16.59,11.59Z",
+  cog: "M12,8A4,4 0 0,1 16,12A4,4 0 0,1 12,16A4,4 0 0,1 8,12A4,4 0 0,1 12,8M12,10A2,2 0 0,0 10,12A2,2 0 0,0 12,14A2,2 0 0,0 14,12A2,2 0 0,0 12,10M10,22C9.75,22 9.54,21.82 9.5,21.58L9.13,18.93C8.5,18.68 7.96,18.34 7.44,17.94L4.95,18.95C4.73,19.03 4.46,18.95 4.34,18.73L2.34,15.27C2.21,15.05 2.27,14.78 2.46,14.63L4.57,12.97L4.5,12L4.57,11L2.46,9.37C2.27,9.22 2.21,8.95 2.34,8.73L4.34,5.27C4.46,5.05 4.73,4.96 4.95,5.05L7.44,6.05C7.96,5.66 8.5,5.32 9.13,5.07L9.5,2.42C9.54,2.18 9.75,2 10,2H14C14.25,2 14.46,2.18 14.5,2.42L14.87,5.07C15.5,5.32 16.04,5.66 16.56,6.05L19.05,5.05C19.27,4.96 19.54,5.05 19.66,5.27L21.66,8.73C21.79,8.95 21.73,9.22 21.54,9.37L19.43,11L19.5,12L19.43,13L21.54,14.63C21.73,14.78 21.79,15.05 21.66,15.27L19.66,18.73C19.54,18.95 19.27,19.04 19.05,18.95L16.56,17.95C16.04,18.34 15.5,18.68 14.87,18.93L14.5,21.58C14.46,21.82 14.25,22 14,22H10M11.25,4L10.88,6.61C9.68,6.86 8.62,7.5 7.85,8.39L5.44,7.35L4.69,8.65L6.8,10.2C6.4,11.37 6.4,12.64 6.8,13.8L4.68,15.36L5.43,16.66L7.86,15.62C8.63,16.5 9.68,17.14 10.87,17.38L11.24,20H12.76L13.13,17.39C14.32,17.14 15.37,16.5 16.14,15.62L18.57,16.66L19.32,15.36L17.2,13.81C17.6,12.64 17.6,11.37 17.2,10.2L19.31,8.65L18.56,7.35L16.15,8.39C15.38,7.5 14.32,6.86 13.12,6.62L12.75,4H11.25Z",
+  menu: "M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z",
+  lock: "M12,17C10.89,17 10,16.1 10,15C10,13.89 10.89,13 12,13A2,2 0 0,1 14,15A2,2 0 0,1 12,17M18,20V10H6V20H18M18,8A2,2 0 0,1 20,10V20A2,2 0 0,1 18,22H6C4.89,22 4,21.1 4,20V10C4,8.89 4.89,8 6,8H7V6A5,5 0 0,1 12,1A5,5 0 0,1 17,6V8H18M12,3A3,3 0 0,0 9,6V8H15V6A3,3 0 0,0 12,3Z",
+  play: "M8,5.14V19.14L19,12.14L8,5.14Z",
+  pause: "M14,19H18V5H14M6,19H10V5H6V19Z",
+  sofa: "M12.5 7C12.5 5.89 13.39 5 14.5 5H18C19.1 5 20 5.9 20 7V9.16C18.84 9.57 18 10.67 18 11.97V14H12.5V7M6 11.96V14H11.5V7C11.5 5.89 10.61 5 9.5 5H6C4.9 5 4 5.9 4 7V9.15C5.16 9.56 6 10.67 6 11.96M20.66 10.03C19.68 10.19 19 11.12 19 12.12V15H5V12C5 10.9 4.11 10 3 10S1 10.9 1 12V17C1 18.1 1.9 19 3 19V21H5V19H19V21H21V19C22.1 19 23 18.1 23 17V12C23 10.79 21.91 9.82 20.66 10.03Z",
+  bed: "M19,7H11V14H3V5H1V20H3V17H21V20H23V11A4,4 0 0,0 19,7M7,13A3,3 0 0,0 10,10A3,3 0 0,0 7,7A3,3 0 0,0 4,10A3,3 0 0,0 7,13Z",
+  shower: "M21,14V15C21,16.91 19.93,18.57 18.35,19.41L19,22H17L16.5,20C16.33,20 16.17,20 16,20H8C7.83,20 7.67,20 7.5,20L7,22H5L5.65,19.41C4.07,18.57 3,16.91 3,15V14H2V12H20V5A1,1 0 0,0 19,4C18.5,4 18.12,4.34 18,4.79C18.63,5.33 19,6.13 19,7H13A3,3 0 0,1 16,4C16.06,4 16.11,4 16.17,4C16.58,2.84 17.69,2 19,2A3,3 0 0,1 22,5V14H21V14M19,14H5V15A3,3 0 0,0 8,18H16A3,3 0 0,0 19,15V14Z",
+  toilet: "M9,22H17V19.5C19.41,17.87 21,15.12 21,12V4A2,2 0 0,0 19,2H15C13.89,2 13,2.9 13,4V12H3C3,15.09 5,18 9,19.5V22M5.29,14H18.71C18.14,15.91 16.77,17.5 15,18.33V20H11V18.33C9,18 5.86,15.91 5.29,14M15,4H19V12H15V4M16,5V8H18V5H16Z",
+  stairs: "M15,5V9H11V13H7V17H3V20H10V16H14V12H18V8H22V5H15Z",
+  desk: "M3 6H21C21.55 6 22 6.45 22 7C22 7.55 21.55 8 21 8V19H19V17H15V19H13V8H5V19H3V8C2.45 8 2 7.55 2 7C2 6.45 2.45 6 3 6M16 10.5V11H18V10.5C18 10.22 17.78 10 17.5 10H16.5C16.22 10 16 10.22 16 10.5M16 14.5V15H18V14.5C18 14.22 17.78 14 17.5 14H16.5C16.22 14 16 14.22 16 14.5Z",
+  shoe: "M2 15C2 15 2 12 4 12C4.68 12 5.46 11.95 6.28 11.82C7.2 12.54 8.5 13 10 13H10.25L8.56 11.29C8.91 11.18 9.25 11.05 9.59 10.91L11.5 12.82C11.89 12.74 12.25 12.63 12.58 12.5L10.55 10.45C10.85 10.28 11.14 10.11 11.43 9.91L13.5 12C13.8 11.79 14.04 11.56 14.25 11.32L12.22 9.29C12.46 9.07 12.7 8.83 12.92 8.58L14.79 10.45C14.91 10.14 15 9.83 15 9.5C15 8.65 14.55 7.89 13.84 7.28C13.89 7.19 13.95 7.1 14 7L15.53 6.23C16.38 7.17 18.14 7.84 20.25 7.97L20.3 8H21C21 8 22 9 22 12.5C22 13.07 22 13.57 21.96 14H19C17.9 14 16.58 14.26 15.3 14.5C14.12 14.76 12.9 15 12 15H2M21 17C21 17 21.58 17 21.86 15H19C17 15 14 16 12 16H2.28C2.62 16.6 3.26 17 4 17H21Z",
+  brick: "M19 6V5A2 2 0 0 0 17 3H15A2 2 0 0 0 13 5V6H11V5A2 2 0 0 0 9 3H7A2 2 0 0 0 5 5V6H3V20H21V6Z",
+  dots: "M16,12A2,2 0 0,1 18,10A2,2 0 0,1 20,12A2,2 0 0,1 18,14A2,2 0 0,1 16,12M10,12A2,2 0 0,1 12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14A2,2 0 0,1 10,12M4,12A2,2 0 0,1 6,10A2,2 0 0,1 8,12A2,2 0 0,1 6,14A2,2 0 0,1 4,12Z",
+  homeThermometer: "M19 8C20.11 8 21 8.9 21 10V16.76C21.61 17.31 22 18.11 22 19C22 20.66 20.66 22 19 22C17.34 22 16 20.66 16 19C16 18.11 16.39 17.31 17 16.76V10C17 8.9 17.9 8 19 8M19 9C18.45 9 18 9.45 18 10V11H20V10C20 9.45 19.55 9 19 9M5 20V12H2L12 3L16.4 6.96C15.54 7.69 15 8.78 15 10V16C14.37 16.83 14 17.87 14 19L14.1 20H5Z",
+};
+
+const icon = (name) =>
+  `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${ICON_PATHS[name]}"></path></svg>`;
+
+const escapeHtml = (value) =>
+  String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+
+/** Bring an element in line with new HTML, so focus, hover and transitions survive updates. */
+function morph(target, source) {
+  const sourceAttributes = source.attributes;
+  for (const attribute of [...target.attributes]) {
+    if (!source.hasAttribute(attribute.name)) target.removeAttribute(attribute.name);
+  }
+  for (const attribute of sourceAttributes) {
+    if (target.getAttribute(attribute.name) !== attribute.value) {
+      target.setAttribute(attribute.name, attribute.value);
+    }
+  }
+  const targetChildren = [...target.childNodes];
+  const sourceChildren = [...source.childNodes];
+  sourceChildren.forEach((child, index) => {
+    const current = targetChildren[index];
+    if (!current) {
+      target.appendChild(child.cloneNode(true));
+    } else if (current.nodeType !== child.nodeType || current.nodeName !== child.nodeName) {
+      target.replaceChild(child.cloneNode(true), current);
+    } else if (child.nodeType === 1) {
+      morph(current, child);
+    } else if (current.nodeValue !== child.nodeValue) {
+      current.nodeValue = child.nodeValue;
+    }
+  });
+  for (let index = targetChildren.length - 1; index >= sourceChildren.length; index -= 1) {
+    target.removeChild(targetChildren[index]);
+  }
+}
+
+const BASE_CSS = `
+:host {
+  display: block;
+  height: 100%;
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --line: #e5e7e9;
+  --line-soft: #eef0f2;
+  --text: #1a1e1f;
+  --text-2: #67686d;
+  --text-3: #9b9d9f;
+  --nav: #37393b;
+  --nav-icon: #5f6264;
+  --nav-active-bg: #edf7fb;
+  --nav-marker: #0098ac;
+  --accent: #009aaf;
+  --accent-dark: #008881;
+  --accent-text: #068386;
+  --heat: #e81773;
+  --toggle-bg: #f3f5f7;
+  --toggle-on: #ffffff;
+  --track: #e5e7e9;
+  --track-line: #d3d5d7;
+  --fill: #b0b3b2;
+  --bar: #a5a7a7;
+  --bar-line: #e6e8e8;
+  --band: #d2eff3;
+  --soll: #4a5053;
+  --handle: #ffffff;
+  --shadow: rgba(26, 30, 31, 0.14);
+  --danger: #b3261e;
+  color-scheme: light;
+}
+:host([dark]) {
+  --bg: #14181b;
+  --surface: #1c2125;
+  --line: #2e353a;
+  --line-soft: #272d32;
+  --text: #e9edef;
+  --text-2: #a9afb4;
+  --text-3: #7f868c;
+  --nav: #d6dadd;
+  --nav-icon: #a9afb4;
+  --nav-active-bg: #12313a;
+  --nav-marker: #22b5ca;
+  --accent: #22b5ca;
+  --accent-dark: #0f9a93;
+  --accent-text: #45c6d6;
+  --heat: #f0408c;
+  --toggle-bg: #2a3035;
+  --toggle-on: #3a4248;
+  --track: #333a40;
+  --track-line: #454d53;
+  --fill: #79828a;
+  --bar: #808a92;
+  --bar-line: #39414a;
+  --band: #164a55;
+  --soll: #e9edef;
+  --handle: #e9edef;
+  --shadow: rgba(0, 0, 0, 0.45);
+  --danger: #f2877f;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+svg { display: block; width: 100%; height: 100%; fill: currentColor; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+a { color: inherit; text-decoration: none; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.app {
+  position: relative;
+  display: flex;
+  height: 100vh;
+  height: 100dvh;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Source Sans 3", "Source Sans Pro", var(--ha-font-family-body, Roboto), sans-serif;
+  font-size: 14px;
+  line-height: 1.3;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+.rail {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 2;
+  width: 6px;
+  background: linear-gradient(180deg, #019ab4 0%, #665284 50%, #c9065f 100%);
+}
+.sidebar {
+  flex: 0 0 260px;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+}
+.brand {
+  flex: 0 0 56px;
+  display: flex;
+  align-items: center;
+  padding-left: 24px;
+  border-bottom: 1px solid var(--line);
+  color: #8a8c8e;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.1px;
+}
+.nav { flex: 1 1 auto; padding: 12px 12px 0 12px; overflow-y: auto; }
+.nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 235px;
+  height: 44px;
+  margin-bottom: 4px;
+  padding: 0 11px 0 13px;
+  border-radius: 8px;
+  color: var(--nav);
+  font-size: 14px;
+  font-weight: 500;
+}
+.nav-item svg.nav-svg, .nav-item .nav-icon { flex: 0 0 22px; width: 22px; height: 22px; color: var(--nav-icon); }
+.nav-item .nav-label { flex: 1 1 auto; padding-left: 15px; text-align: left; }
+.nav-item .nav-chevron { flex: 0 0 18px; width: 18px; height: 18px; color: #6f7274; }
+.nav-item:hover { background: var(--toggle-bg); }
+.nav-item[aria-current="page"] {
+  padding-left: 16px;
+  background: var(--nav-active-bg);
+  color: var(--accent-text);
+}
+.nav-item[aria-current="page"] .nav-icon, .nav-item[aria-current="page"] .nav-chevron { color: var(--accent-text); }
+.nav-item[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  border-radius: 8px 0 0 8px;
+  background: var(--nav-marker);
+}
+.side-foot { flex: 0 0 62px; border-top: 1px solid var(--line); }
+.side-link {
+  display: flex;
+  align-items: center;
+  height: 62px;
+  padding-left: 21px;
+  color: var(--nav);
+  font-size: 14px;
+  font-weight: 500;
+}
+.side-link .nav-icon { flex: 0 0 22px; width: 22px; height: 22px; margin-right: 15px; color: var(--nav-icon); }
+.column { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.topbar {
+  flex: 0 0 56px;
+  display: flex;
+  align-items: center;
+  padding: 0 24px 0 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.menu-button { display: none; flex: 0 0 44px; width: 44px; height: 44px; padding: 10px; color: var(--nav-icon); }
+.topbar-title { display: none; font-size: 16px; font-weight: 600; color: var(--text); }
+.spacer { flex: 1 1 auto; }
+.mode-toggle {
+  display: flex;
+  height: 32px;
+  padding: 2px;
+  border-radius: 16px;
+  background: var(--toggle-bg);
+  font-size: 12px;
+  font-weight: 500;
+}
+.mode-toggle button {
+  min-width: 60px;
+  padding: 0 10px;
+  border-radius: 14px;
+  color: var(--text-2);
+}
+.mode-toggle button[aria-pressed="true"] {
+  background: var(--toggle-on);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.avatar {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  margin-left: 61px;
+  border-radius: 50%;
+  background: var(--accent-dark);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 32px;
+  text-align: center;
+}
+.tabs { display: none; }
+.main { flex: 1 1 auto; min-height: 0; overflow-y: auto; container-type: inline-size; }
+.empty { padding: 48px 24px; text-align: center; color: var(--text-2); }
+
+/* Below 768 px, or when Home Assistant reports a narrow layout: tabs instead of the sidebar */
+@media (max-width: 767px) {
+  .sidebar { display: none; }
+  .rail { display: none; }
+  .menu-button { display: block; }
+  .topbar { padding: 0 12px 0 4px; }
+  .topbar-title { display: block; }
+  .avatar { margin-left: 12px; }
+  .tabs { display: flex; }
+}
+:host([narrow]) .sidebar, :host([narrow]) .rail { display: none; }
+:host([narrow]) .menu-button { display: block; }
+:host([narrow]) .topbar { padding: 0 12px 0 4px; }
+:host([narrow]) .topbar-title { display: block; }
+:host([narrow]) .avatar { margin-left: 12px; }
+:host([narrow]) .tabs { display: flex; }
+.tabs {
+  flex: 0 0 44px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+.tab {
+  flex: 1 0 auto;
+  min-height: 44px;
+  padding: 0 14px;
+  color: var(--text-2);
+  font-weight: 500;
+  border-bottom: 2px solid transparent;
+}
+.tab[aria-current="page"] { color: var(--accent-text); border-bottom-color: var(--nav-marker); }
+`;
+
+// -- view css --
+
+const STYLE = BASE_CSS; // -- style list --
+
 const Base = globalThis.HTMLElement ?? class {};
 
-class ContromePanel extends Base {}
+/** The Home Assistant panel element, hass is set on every state change. */
+export class ContromePanel extends Base {
+  constructor() {
+    super();
+    this._hass = null;
+    this._route = null;
+    this._narrow = false;
+    this._mode = this._readMode();
+    this._view = VIEW_ROOMS;
+    this._knownIds = [];
+    this._entitiesRef = null;
+    this._seen = new Map();
+    this._frame = null;
+    this._renderWaiting = false;
+    this._drag = null;
+    this.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = STYLE;
+    this.shadowRoot.append(style);
+    this._app = document.createElement("div");
+    this._app.className = "app";
+    this.shadowRoot.append(this._app);
+    this._template = document.createElement("template");
+    this.shadowRoot.addEventListener("click", (event) => this._onClick(event));
+    this.shadowRoot.addEventListener("keydown", (event) => this._onKeyDown(event));
+    this.shadowRoot.addEventListener("pointerdown", (event) => this._onPointerDown(event));
+    this.shadowRoot.addEventListener("pointermove", (event) => this._onPointerMove(event));
+    this.shadowRoot.addEventListener("pointerup", (event) => this._onPointerUp(event));
+    this.shadowRoot.addEventListener("pointercancel", (event) => this._onPointerCancel(event));
+  }
+
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+    this.toggleAttribute("dark", Boolean(hass?.themes?.darkMode));
+    if (!hass) return;
+    if (first) this._onFirstHass();
+    if (this._hassChanged(hass)) this._queueRender();
+  }
+
+  get hass() {
+    return this._hass;
+  }
+
+  set narrow(narrow) {
+    this._narrow = Boolean(narrow);
+    this.toggleAttribute("narrow", this._narrow);
+  }
+
+  get narrow() {
+    return this._narrow;
+  }
+
+  set route(route) {
+    this._route = route;
+    const view = this._viewFromRoute(route);
+    if (view !== this._view) this._setView(view);
+    this._queueRender();
+  }
+
+  get route() {
+    return this._route;
+  }
+
+  set panel(panel) {
+    this._panelConfig = panel;
+  }
+
+  get panel() {
+    return this._panelConfig;
+  }
+
+  connectedCallback() {
+    this._queueRender();
+  }
+
+  disconnectedCallback() {
+    if (this._frame !== null) cancelAnimationFrame(this._frame);
+    this._frame = null;
+    this._renderWaiting = false;
+  }
+
+  _onFirstHass() {}
+
+  _texts() {
+    const language = String(this._hass?.language ?? "en").toLowerCase();
+    return language.startsWith("de") ? TEXTS.de : TEXTS.en;
+  }
+
+  _readMode() {
+    try {
+      const stored = globalThis.localStorage?.getItem(STORAGE_MODE);
+      return stored === MODE_COMPACT ? MODE_COMPACT : MODE_EXPERT;
+    } catch (_err) {
+      return MODE_EXPERT;
+    }
+  }
+
+  _setMode(mode) {
+    this._mode = mode;
+    try {
+      globalThis.localStorage?.setItem(STORAGE_MODE, mode);
+    } catch (_err) {
+      // Private windows may refuse storage, the mode then only lasts for this visit
+    }
+    this._render();
+  }
+
+  _viewFromRoute(route) {
+    const segment = String(route?.path ?? "").replace(/^\/+/, "").split("/")[0];
+    const match = Object.entries(ROUTE_SEGMENTS).find(([, value]) => value === segment);
+    return match ? match[0] : VIEW_ROOMS;
+  }
+
+  /** The compact mode only has the room view. */
+  _activeView() {
+    return this._mode === MODE_COMPACT ? VIEW_ROOMS : this._view;
+  }
+
+  _setView(view) {
+    this._view = view;
+  }
+
+  _navigate(view) {
+    const prefix = this._route?.prefix ?? DEFAULT_PREFIX;
+    this._navigatePath(`${prefix}/${ROUTE_SEGMENTS[view]}`);
+    if (view !== this._view) this._setView(view);
+    this._render();
+  }
+
+  _navigatePath(path) {
+    globalThis.history.pushState(null, "", path);
+    globalThis.dispatchEvent(
+      new CustomEvent("location-changed", { bubbles: true, composed: true, detail: { replace: false } })
+    );
+  }
+
+  /** True if a state of a Controme entity is a new object since the last check. */
+  _hassChanged(hass) {
+    let changed = false;
+    if (hass.entities !== this._entitiesRef) {
+      this._entitiesRef = hass.entities;
+      this._knownIds = Object.values(hass.entities ?? {})
+        .filter((entry) => entry.platform === "controme")
+        .map((entry) => entry.entity_id);
+      changed = true;
+      this._onEntitiesChanged();
+    }
+    if (hass.devices !== this._devicesRef) {
+      this._devicesRef = hass.devices;
+      changed = true;
+    }
+    if (hass.language !== this._languageRef) {
+      this._languageRef = hass.language;
+      changed = true;
+    }
+    for (const entityId of this._knownIds) {
+      const stateObj = hass.states[entityId];
+      if (this._seen.get(entityId) !== stateObj) {
+        this._seen.set(entityId, stateObj);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  _onEntitiesChanged() {}
+
+  /** Bundle updates per frame and never render while a slider is being dragged. */
+  _queueRender() {
+    if (this._drag) {
+      this._renderWaiting = true;
+      return;
+    }
+    if (this._frame !== null) return;
+    this._frame = requestAnimationFrame(() => {
+      this._frame = null;
+      this._render();
+    });
+  }
+
+  _render() {
+    if (!this._hass || !this.isConnected) return;
+    if (this._drag) {
+      this._renderWaiting = true;
+      return;
+    }
+    this._renderWaiting = false;
+    this._template.innerHTML = this._renderApp();
+    morph(this._app, this._template.content.firstElementChild);
+  }
+
+  _renderApp() {
+    const texts = this._texts();
+    const view = this._activeView();
+    const views = this._mode === MODE_COMPACT ? [VIEW_ROOMS] : [VIEW_ROOMS, VIEW_PRO, VIEW_TIMELAPSE];
+    const navIcons = { [VIEW_ROOMS]: "grid", [VIEW_PRO]: "list", [VIEW_TIMELAPSE]: "history" };
+    const current = (name) => (name === view ? ' aria-current="page"' : "");
+    const nav = views
+      .map(
+        (name) => `<button type="button" class="nav-item" data-action="navigate" data-view="${name}"${current(name)}>
+          <span class="nav-icon">${icon(navIcons[name])}</span>
+          <span class="nav-label">${escapeHtml(texts[name])}</span>
+          <span class="nav-chevron">${icon("chevronDown")}</span>
+        </button>`
+      )
+      .join("");
+    const tabs = views
+      .map(
+        (name) => `<button type="button" class="tab" data-action="navigate" data-view="${name}"${current(name)}>${escapeHtml(texts[name])}</button>`
+      )
+      .join("");
+    const user = this._hass.user;
+    const initial = user?.name ? escapeHtml(user.name.trim().charAt(0).toUpperCase()) : "";
+    const pressed = (mode) => (this._mode === mode ? "true" : "false");
+    return `<div class="app">
+      <div class="rail"></div>
+      <aside class="sidebar">
+        <div class="brand">Controme</div>
+        <nav class="nav" aria-label="Controme">${nav}</nav>
+        ${user?.is_admin ? `<div class="side-foot"><a class="side-link" href="${CONFIG_PATH}" data-action="open-config"><span class="nav-icon">${icon("cog")}</span>${escapeHtml(texts.config)}</a></div>` : ""}
+      </aside>
+      <div class="column">
+        <header class="topbar">
+          <button type="button" class="menu-button" data-action="toggle-menu" aria-label="${escapeHtml(texts.menu)}">${icon("menu")}</button>
+          <span class="topbar-title">Controme</span>
+          <span class="spacer"></span>
+          <div class="mode-toggle" role="group" aria-label="${escapeHtml(texts.viewMode)}">
+            <button type="button" data-action="mode" data-mode="${MODE_COMPACT}" aria-pressed="${pressed(MODE_COMPACT)}">${escapeHtml(texts.compact)}</button>
+            <button type="button" data-action="mode" data-mode="${MODE_EXPERT}" aria-pressed="${pressed(MODE_EXPERT)}">${escapeHtml(texts.expert)}</button>
+          </div>
+          ${initial ? `<div class="avatar" aria-hidden="true">${initial}</div>` : ""}
+        </header>
+        <nav class="tabs" aria-label="Controme">${tabs}</nav>
+        <main class="main">${this._renderView(view)}</main>
+      </div>
+    </div>`;
+  }
+
+  _renderView(view) {
+    const rooms = collectRooms(this._hass);
+    if (!rooms.length) return `<div class="empty">${escapeHtml(this._texts().noRooms)}</div>`;
+    const floors = groupFloors(rooms);
+    switch (view) {
+      // -- view switch --
+      default:
+        return `<div class="empty">${escapeHtml(this._texts()[view])} (${floors.length})</div>`;
+    }
+  }
+
+  _actionTarget(event) {
+    return event.target instanceof Element ? event.target.closest("[data-action]") : null;
+  }
+
+  _onClick(event) {
+    const target = this._actionTarget(event);
+    if (!target) return;
+    switch (target.dataset.action) {
+      case "navigate":
+        this._navigate(target.dataset.view);
+        break;
+      case "mode":
+        this._setMode(target.dataset.mode);
+        break;
+      case "toggle-menu":
+        this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true }));
+        break;
+      case "open-config":
+        event.preventDefault();
+        this._navigatePath(CONFIG_PATH);
+        break;
+      // -- click actions --
+      default:
+        break;
+    }
+  }
+
+  // -- methods --
+
+  _onKeyDown(_event) {}
+
+  _onPointerDown(_event) {}
+
+  _onPointerMove(_event) {}
+
+  _onPointerUp(_event) {}
+
+  _onPointerCancel(_event) {}
+}
 
 if (globalThis.customElements && !customElements.get("controme-panel")) {
   customElements.define("controme-panel", ContromePanel);

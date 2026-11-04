@@ -1,0 +1,217 @@
+// Offline tests of the panel logic. Run with: node --test "tests/frontend/*.test.mjs"
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+import {
+  DEFAULT_DURATION,
+  WRITE_IDLE,
+  clampToStep,
+  collectRooms,
+  effectiveTarget,
+  frameColor,
+  groupFloors,
+  ratioFromValue,
+  scalePercent,
+  sliderRange,
+  stateNumber,
+  toNumber,
+  valueFromRatio,
+  writeReducer,
+} from "../../custom_components/controme/frontend/controme-panel.js";
+
+const SOURCE_URL = new URL("../../custom_components/controme/frontend/controme-panel.js", import.meta.url);
+const PREVIEW_URL = new URL("../panel_preview.html", import.meta.url);
+
+test("scale: 15-30 °C, clamped below and above", () => {
+  assert.equal(scalePercent(15), 0);
+  assert.equal(scalePercent(30), 100);
+  assert.ok(Math.abs(scalePercent(22) - 46.667) < 0.01);
+  assert.equal(scalePercent(12.2), 0);
+  assert.equal(scalePercent(35), 100);
+  assert.equal(scalePercent(null), null);
+  assert.equal(scalePercent(undefined), null);
+  // The measured 55.7 px per Kelvin on the 836 px bar
+  assert.ok(Math.abs((836 * scalePercent(20.7)) / 100 - 317.7) < 0.5);
+});
+
+test("effective target: target minus offset", () => {
+  assert.equal(effectiveTarget(22, 0.8), 21.2);
+  assert.equal(effectiveTarget(19, 0.7), 18.3);
+  assert.equal(effectiveTarget(20, -0.3), 20.3);
+  assert.equal(effectiveTarget(22, null), null);
+  assert.equal(effectiveTarget(null, 0.8), null);
+});
+
+test("border color follows the current temperature", () => {
+  assert.equal(frameColor(18.1), "#3f8e96");
+  assert.equal(frameColor(10), "#3f8e96");
+  assert.equal(frameColor(25.8), "#a03d61");
+  assert.equal(frameColor(40), "#a03d61");
+  assert.equal(frameColor(23), "#d6c874");
+  assert.match(frameColor(22.3), /^#[0-9a-f]{6}$/);
+  assert.notEqual(frameColor(22.3), frameColor(22.1));
+  assert.equal(frameColor(null), null);
+});
+
+test("clamping and rounding to 0.5", () => {
+  assert.equal(clampToStep(21.3, 21, 26), 21.5);
+  assert.equal(clampToStep(21.2, 21, 26), 21);
+  assert.equal(clampToStep(20, 21, 26), 21);
+  assert.equal(clampToStep(27, 21, 26), 26);
+  // A target that is not on a step stays inside the range
+  assert.equal(clampToStep(21.3, 21.3, 26.3), 21.5);
+  assert.equal(clampToStep(30.4, 21, 30), 30);
+});
+
+test("slider range: current target up to +5 K, at most 30", () => {
+  assert.deepEqual(sliderRange(21), { min: 21, max: 26 });
+  assert.deepEqual(sliderRange(27, 30), { min: 27, max: 30 });
+  assert.deepEqual(sliderRange(30, 30), { min: 30, max: 30 });
+  assert.deepEqual(sliderRange(21, 23), { min: 21, max: 23 });
+  assert.equal(sliderRange(null), null);
+  assert.equal(ratioFromValue(23.5, { min: 21, max: 26 }), 0.5);
+  assert.equal(ratioFromValue(21, { min: 21, max: 21 }), 0);
+  assert.equal(valueFromRatio(0.5, { min: 21, max: 26 }), 23.5);
+  assert.equal(valueFromRatio(2, { min: 21, max: 26 }), 26);
+  assert.equal(valueFromRatio(-1, { min: 21, max: 26 }), 21);
+});
+
+const CONTEXT = { allowed: true, available: true, busy: false, base: 21, min: 21, max: 26, duration: DEFAULT_DURATION };
+
+function run(events, context = CONTEXT, start = WRITE_IDLE) {
+  let state = start;
+  const sends = [];
+  for (const event of events) {
+    const result = writeReducer(state, event, context);
+    state = result.state;
+    if (result.send) sends.push(result.send);
+  }
+  return { state, sends };
+}
+
+test("write UI: only confirm sends, with the value and the duration", () => {
+  const { state, sends } = run([{ type: "drag", value: 22.5 }, { type: "release" }, { type: "confirm" }]);
+  assert.deepEqual(sends, [{ temperature: 22.5, duration: 120 }]);
+  assert.equal(state.phase, "sending");
+});
+
+test("write UI: releasing, keyboard, cancel, escape and timeouts never send", () => {
+  const paths = [
+    [{ type: "drag", value: 22.5 }],
+    [{ type: "drag", value: 22.5 }, { type: "release" }],
+    [{ type: "drag", value: 22.5 }, { type: "release" }, { type: "timeout" }],
+    [{ type: "drag", value: 22.5 }, { type: "release" }, { type: "cancel" }, { type: "confirm" }],
+    [{ type: "drag", value: 22.5 }, { type: "cancel" }, { type: "confirm" }],
+    [{ type: "step", delta: 0.5 }, { type: "step", delta: 0.5 }],
+    [{ type: "step", delta: 0.5 }, { type: "release" }],
+    [{ type: "step", delta: 0.5 }, { type: "release" }, { type: "cancel" }],
+    [{ type: "confirm" }],
+    [{ type: "release" }, { type: "confirm" }],
+    [{ type: "timeout" }, { type: "target", value: 22 }, { type: "sent" }],
+  ];
+  for (const events of paths) {
+    assert.deepEqual(run(events).sends, [], JSON.stringify(events));
+  }
+});
+
+test("write UI: unchanged value gives no confirmation", () => {
+  const { state, sends } = run([{ type: "drag", value: 21 }, { type: "release" }, { type: "confirm" }]);
+  assert.equal(state.phase, "idle");
+  assert.deepEqual(sends, []);
+});
+
+test("write UI: locked or unavailable rooms and a running request never send", () => {
+  const drag = [{ type: "drag", value: 22 }, { type: "release" }, { type: "confirm" }];
+  assert.deepEqual(run(drag, { ...CONTEXT, allowed: false }).sends, []);
+  assert.deepEqual(run(drag, { ...CONTEXT, available: false }).sends, []);
+  assert.deepEqual(run(drag, { ...CONTEXT, busy: true }).sends, []);
+  // Became unavailable or locked while the confirmation was open
+  for (const change of [{ allowed: false }, { available: false }, { base: 22 }, { max: 21.5 }, { duration: undefined }]) {
+    const open = run([{ type: "drag", value: 22 }, { type: "release" }]).state;
+    assert.equal(open.phase, "confirm");
+    assert.deepEqual(writeReducer(open, { type: "confirm" }, { ...CONTEXT, ...change }).send, null, JSON.stringify(change));
+  }
+});
+
+test("write UI: pending until the state matches or the timeout, errors show once", () => {
+  let result = run([{ type: "drag", value: 22 }, { type: "release" }, { type: "confirm" }, { type: "sent" }]);
+  assert.equal(result.state.phase, "pending");
+  // No second send while sending or pending
+  assert.equal(writeReducer(result.state, { type: "confirm" }, CONTEXT).send, null);
+  assert.equal(writeReducer(result.state, { type: "drag", value: 23 }, CONTEXT).state.phase, "pending");
+  assert.equal(writeReducer(result.state, { type: "target", value: 21 }, CONTEXT).state.phase, "pending");
+  assert.equal(writeReducer(result.state, { type: "target", value: 22 }, CONTEXT).state.phase, "idle");
+  assert.equal(writeReducer(result.state, { type: "timeout" }, CONTEXT).state.phase, "idle");
+  result = run([{ type: "drag", value: 22 }, { type: "release" }, { type: "confirm" }, { type: "failed", message: "no" }]);
+  assert.deepEqual(result.state, { phase: "error", message: "no" });
+  // An error is not repeated
+  assert.equal(writeReducer(result.state, { type: "confirm" }, CONTEXT).send, null);
+  assert.equal(writeReducer(result.state, { type: "cancel" }, CONTEXT).state.phase, "idle");
+});
+
+test("rooms come from the registry, also after a rename", () => {
+  const hass = {
+    entities: {
+      "climate.any_name": { entity_id: "climate.any_name", device_id: "d1", platform: "controme" },
+      "sensor.a": { entity_id: "sensor.a", device_id: "d1", platform: "controme", translation_key: "current" },
+      "sensor.b": { entity_id: "sensor.b", device_id: "d1", platform: "controme", translation_key: "return" },
+      "sensor.b_2": { entity_id: "sensor.b_2", device_id: "d1", platform: "controme", translation_key: "return" },
+      "sensor.out_10": { entity_id: "sensor.out_10", device_id: "d1", platform: "controme", translation_key: "output" },
+      "sensor.out_9": { entity_id: "sensor.out_9", device_id: "d1", platform: "controme", translation_key: "output" },
+      "climate.other": { entity_id: "climate.other", device_id: "d2", platform: "other" },
+      "sensor.hub": { entity_id: "sensor.hub", device_id: "hub", platform: "controme", translation_key: "scenes" },
+    },
+    devices: { d1: { name: "Bad", name_by_user: "Mein Bad" } },
+    states: {
+      "climate.any_name": { state: "heat", attributes: { current_temperature: 21, temperature: 22, floor_id: 3, floor_index: 2, floor_name: "OG", room_id: 7, room_icon: "dusche", outputs: { 6: 0 } } },
+      "sensor.a": { state: "21.44", attributes: {} },
+    },
+  };
+  const [room, ...rest] = collectRooms(hass);
+  assert.equal(rest.length, 0);
+  assert.equal(room.name, "Mein Bad");
+  assert.equal(room.climateId, "climate.any_name");
+  assert.equal(room.sensors.current, "sensor.a");
+  assert.deepEqual(room.returns, ["sensor.b", "sensor.b_2"]);
+  assert.deepEqual(room.outputSensors, ["sensor.out_9", "sensor.out_10"]);
+  assert.deepEqual(room.outputs, { 6: 0 });
+  assert.equal(stateNumber(hass, "sensor.a"), 21.44);
+  assert.equal(stateNumber(hass, "sensor.b"), null);
+  assert.equal(room.available, true);
+});
+
+test("floors keep the order of /temps/, unknown floors come last", () => {
+  const room = (floorId, floorIndex, roomId) => ({ floorId, floorIndex, roomId, floorName: `F${floorId}`, name: `R${roomId}` });
+  const floors = groupFloors([room(9, 1, 10), room(9, 1, 2), room(3, 0, 1), room(null, null, 5)]);
+  assert.deepEqual(floors.map((floor) => floor.name), ["F3", "F9", "Fnull"]);
+  assert.deepEqual(floors[1].rooms.map((r) => r.roomId), [2, 10]);
+});
+
+test("numbers: only real numbers", () => {
+  assert.equal(toNumber("21.5"), 21.5);
+  assert.equal(toNumber(0), 0);
+  for (const value of [null, undefined, "", "unavailable", true, NaN, Infinity, []]) {
+    assert.equal(toNumber(value), null, String(value));
+  }
+});
+
+test("static check of the panel file", () => {
+  const source = readFileSync(SOURCE_URL, "utf8");
+  assert.ok(!source.includes("callService"), "the panel must not call services");
+  assert.ok(!source.includes("activate_scene"));
+  assert.ok(!source.includes("set_temperature"));
+  assert.ok(!/https?:\/\//.test(source), "no external URLs");
+  assert.ok(!/@import|url\(/.test(source), "no external styles or images");
+  assert.ok(!/fetch\(|XMLHttpRequest|new WebSocket/.test(source), "only hass.callWS");
+  assert.ok(!/NOVA|FloorCore|\bHey\b/i.test(source), "no foreign product names");
+  const writes = [...source.matchAll(/controme\/panel\/[a-z_]+/g)].map((match) => match[0]);
+  assert.ok(writes.every((type) => ["controme/panel/config", "controme/panel/set_temporary_temperature"].includes(type)));
+  assert.ok(source.includes("mode") && !/addEventListener\("wheel"/.test(source), "the mouse wheel does nothing");
+});
+
+test("static check of the preview: nothing can leave the page", () => {
+  const source = readFileSync(PREVIEW_URL, "utf8");
+  assert.ok(!/https?:\/\//.test(source), "no external URLs");
+  assert.ok(source.includes("connect-src 'none'"));
+});
