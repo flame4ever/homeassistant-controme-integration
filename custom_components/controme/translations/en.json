@@ -118,6 +118,9 @@
             "valve": {
                 "name": "Valve position"
             },
+            "output": {
+                "name": "Output {output}"
+            },
             "room_sensor": {
                 "name": "{sensor}"
             },

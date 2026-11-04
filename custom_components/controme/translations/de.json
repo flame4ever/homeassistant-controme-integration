@@ -118,6 +118,9 @@
             "valve": {
                 "name": "Ventilstellung"
             },
+            "output": {
+                "name": "Ausgang {output}"
+            },
             "room_sensor": {
                 "name": "{sensor}"
             },

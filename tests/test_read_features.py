@@ -647,6 +647,46 @@ def test_coordinator_scene_errors_keep_list():
     assert fresh.scenes is None
 
 
+# S7-02: one sensor per output
+def test_output_sensors():
+    room = {"id": 3, "name": "Bad", "ausgang": {" 6": 0, "7 ": 25, "8": "x"}, "sensoren": [
+        _sensor("Rücklauf Bad", name="6"), _sensor("LuftFeuchte Bad", name="7")]}
+    entities = by_unique_id(collect_entities([{"id": 2, "raeume": [room]}]))
+    outputs = {uid: entity for uid, entity in entities.items() if "_output_" in uid}
+    assert set(outputs) == {"1_2_3_output_6", "1_2_3_output_7", "1_2_3_output_8"}
+    # No collision with the sensors of the same names, the valve sensor stays
+    assert {"1_2_3_valve", "1_2_3_return_6", "1_2_3_sensor_7"} <= set(entities)
+    first = outputs["1_2_3_output_7"]
+    assert first.entity_id == "sensor.controme_bad_output_7"
+    assert first._attr_native_value == 25.0 and first.available
+    assert first._attr_translation_placeholders == {"output": "7"}
+    description = first.entity_description
+    assert description.translation_key == "output"
+    assert description.native_unit_of_measurement == "%"
+    assert description.state_class == "MEASUREMENT"
+    assert description.entity_registry_enabled_default is False
+    # 0 is a value, non-numeric values make the sensor unavailable
+    assert outputs["1_2_3_output_6"]._attr_native_value == 0.0 and outputs["1_2_3_output_6"].available
+    assert not outputs["1_2_3_output_8"].available
+
+
+def test_output_sensor_update_and_no_outputs():
+    room = {"id": 3, "name": "Bad", "ausgang": {" 6": 10}}
+    entity, coordinator = room_sensor_entity(room, "output_6")
+    assert entity._attr_native_value == 10.0
+    coordinator.data[0]["raeume"][0]["ausgang"] = {"6 ": 99}
+    entity._handle_coordinator_update()
+    assert entity._attr_native_value == 99.0
+    # /outs/ failed: no data in the new update
+    coordinator.data[0]["raeume"][0].pop("ausgang")
+    entity._handle_coordinator_update()
+    assert not entity.available
+    # Rooms without outputs get no sensor
+    data = [{"id": 1, "raeume": [{"id": 1, "name": "A", "ausgang": {}}, {"id": 2, "name": "B"},
+                                 {"id": 3, "name": "C", "ausgang": {"  ": 5}}]}]
+    assert not [uid for uid in entity_ids(collect_entities(data)) if "_output_" in uid]
+
+
 # S7-01: room description for the panel on the climate entities
 PANEL_ATTRIBUTES = {"floor_id", "floor_index", "room_id", "floor_name", "room_icon", "outputs"}
 

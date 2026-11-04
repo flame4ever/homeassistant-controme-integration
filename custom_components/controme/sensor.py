@@ -42,6 +42,7 @@ from .const import (
     SENSOR_TYPE_CONTROL_DEVIATION,
     SENSOR_TYPE_VALVE,
     SENSOR_TYPE_ROOM_SENSOR_PREFIX,
+    SENSOR_TYPE_OUTPUT_PREFIX,
 )
 
 from dataclasses import dataclass
@@ -104,6 +105,15 @@ SENSOR_TYPES: tuple[ContromeSensorEntityDescription, ...] = (
     ContromeSensorEntityDescription(
         key=SENSOR_TYPE_VALVE,
         translation_key=SENSOR_TYPE_VALVE,
+        icon="mdi:valve",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=PERCENTAGE,
+        entity_registry_enabled_default=False,
+    ),
+    # One sensor per output, disabled by default for the same reason; the name holds the key
+    ContromeSensorEntityDescription(
+        key="output",
+        translation_key="output",
         icon="mdi:valve",
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=PERCENTAGE,
@@ -187,6 +197,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ContromeConfigEntry, asy
         ausgang = room.get("ausgang")
         if isinstance(ausgang, dict) and ausgang:
             sensors.append(ContromeSensor(coordinator, entry, room, SENSOR_TYPE_VALVE, device_info))
+            for key in normalize_outputs(ausgang):
+                # An empty key cannot be told apart in the IDs
+                if key:
+                    sensors.append(
+                        ContromeSensor(
+                            coordinator, entry, room, f"{SENSOR_TYPE_OUTPUT_PREFIX}{key}", device_info
+                        )
+                    )
 
         # Process return temperature sensors
         for sensor in room.get("sensoren", []):
@@ -247,6 +265,8 @@ class ContromeSensor(CoordinatorEntity, SensorEntity):
         if sensor_type.startswith(SENSOR_TYPE_ROOM_SENSOR_PREFIX):
             # The kind is fixed at creation, so the unit never changes later
             base_type = f"room_sensor_{classify_room_sensor(self._find_sensor(room_data))}"
+        elif sensor_type.startswith(SENSOR_TYPE_OUTPUT_PREFIX):
+            base_type = "output"
         self.entity_description = next(
             (desc for desc in SENSOR_TYPES if desc.key == base_type),
             SENSOR_TYPES[0]  # Fallback to temperature sensor
@@ -259,6 +279,8 @@ class ContromeSensor(CoordinatorEntity, SensorEntity):
         if sensor_type.startswith(SENSOR_TYPE_ROOM_SENSOR_PREFIX):
             sensor_name = sensor_type[len(SENSOR_TYPE_ROOM_SENSOR_PREFIX):]
             suffix = f"{SENSOR_TYPE_ROOM_SENSOR_PREFIX}{slugify(sensor_name)}"
+        elif sensor_type.startswith(SENSOR_TYPE_OUTPUT_PREFIX):
+            suffix = f"{SENSOR_TYPE_OUTPUT_PREFIX}{slugify(self._output_key)}"
         self.entity_id = f"sensor.controme_{room_name_lower}_{suffix}"
 
     def __init__(self, coordinator, config_entry, room_data, sensor_type, device_info):
@@ -292,6 +314,8 @@ class ContromeSensor(CoordinatorEntity, SensorEntity):
             self._attr_translation_placeholders = {
                 "sensor": sensor.get("beschreibung") or self._room_sensor_name
             }
+        elif sensor_type.startswith(SENSOR_TYPE_OUTPUT_PREFIX):
+            self._attr_translation_placeholders = {"output": self._output_key}
         self._last_transmission = None
 
         # Set initial values
@@ -301,6 +325,11 @@ class ContromeSensor(CoordinatorEntity, SensorEntity):
     def _room_sensor_name(self) -> str:
         """Return the Controme sensor name of a further room sensor ("sensor_{name}")."""
         return self._sensor_type[len(SENSOR_TYPE_ROOM_SENSOR_PREFIX):]
+
+    @property
+    def _output_key(self) -> str:
+        """Return the stripped output key of an output sensor ("output_{key}")."""
+        return self._sensor_type[len(SENSOR_TYPE_OUTPUT_PREFIX):]
 
     def _find_sensor(self, room_data):
         """Return the entry of "sensoren" of a further room sensor, or None if it is gone."""
@@ -369,6 +398,12 @@ class ContromeSensor(CoordinatorEntity, SensorEntity):
             value = to_float(sensor.get("wert"))
             timestamp = parse_transmission(sensor.get("letzte_uebertragung"))
             self._last_transmission = timestamp.isoformat() if timestamp else None
+            self._attr_native_value = value
+            self._has_value = value is not None
+        elif self._sensor_type.startswith(SENSOR_TYPE_OUTPUT_PREFIX):
+            # Without /outs/ data or with a non-numeric value the sensor is unavailable
+            value = valve_position({self._output_key: normalize_outputs(
+                room_data.get("ausgang")).get(self._output_key)})
             self._attr_native_value = value
             self._has_value = value is not None
         elif self._sensor_type == SENSOR_TYPE_CONTROL_DEVIATION:
