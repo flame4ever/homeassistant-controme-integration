@@ -196,6 +196,21 @@ test("numbers: only real numbers", () => {
   }
 });
 
+test("the only writing command is sent from the confirmation", () => {
+  const source = readFileSync(SOURCE_URL, "utf8");
+  const sends = source.split('type: "controme/panel/set_temporary_temperature"').length - 1;
+  assert.equal(sends, 1);
+  const confirmWrite = source.slice(source.indexOf("async _confirmWrite"), source.indexOf("/** End the"));
+  assert.ok(confirmWrite.includes("controme/panel/set_temporary_temperature"));
+  assert.ok(confirmWrite.includes("result?.send"), "sends only what the state machine returns");
+  assert.equal(source.split("_confirmWrite(").length - 1, 2, "defined once and called once");
+  assert.ok(source.includes('case "write-confirm":'));
+  // Pointer and keyboard handlers only run events that cannot send
+  const handlers = source.slice(source.indexOf("  _onKeyDown(event)"), source.indexOf("  _cancelDrag()"));
+  assert.ok(!handlers.includes('type: "confirm"'));
+  assert.ok(!handlers.includes("callWS"));
+});
+
 test("static check of the panel file", () => {
   const source = readFileSync(SOURCE_URL, "utf8");
   assert.ok(!source.includes("callService"), "the panel must not call services");

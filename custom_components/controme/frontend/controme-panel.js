@@ -265,6 +265,24 @@ const TEXTS = {
     unavailable: "Nicht verfügbar",
     unavailableHint: "Controme meldet für diesen Raum gerade keine Daten.",
     floorFallback: "Räume",
+    raise: "Kurz wärmer",
+    readOnly: "Nur Anzeige",
+    readOnlyHint: "Dieser Raum ist im Panel nicht freigegeben.",
+    duration: "Dauer",
+    durations: { 30: "30 min", 60: "1 h", 120: "2 h", 180: "3 h" },
+    confirmQuestion: (room, temperature, duration) => `${room} auf ${temperature} für ${duration}?`,
+    confirm: "Bestätigen",
+    cancel: "Abbrechen",
+    pending: "wird übernommen",
+    pendingHint: "Controme meldet den Wert nach einigen Sekunden.",
+    writeFailed: "Nicht übernommen",
+    maxReached: "Die Höchsttemperatur ist erreicht.",
+    errors: {
+      panel_not_a_room: "Das Panel kann nur Controme-Räume ändern. Es wurde nichts gesendet.",
+      panel_entry_not_loaded: "Die Controme-Integration ist nicht geladen. Es wurde nichts gesendet.",
+      panel_write_not_allowed: "Dieser Raum ist für das Panel nicht freigegeben. Es wurde nichts gesendet.",
+      unknown: "Die Änderung konnte nicht gesendet werden.",
+    },
   },
   en: {
     rooms: "Rooms",
@@ -286,6 +304,24 @@ const TEXTS = {
     unavailable: "Unavailable",
     unavailableHint: "Controme currently reports no data for this room.",
     floorFallback: "Rooms",
+    raise: "Briefly warmer",
+    readOnly: "Read only",
+    readOnlyHint: "This room is not released for the panel.",
+    duration: "Duration",
+    durations: { 30: "30 min", 60: "1 h", 120: "2 h", 180: "3 h" },
+    confirmQuestion: (room, temperature, duration) => `${room} to ${temperature} for ${duration}?`,
+    confirm: "Confirm",
+    cancel: "Cancel",
+    pending: "being applied",
+    pendingHint: "Controme reports the value after a few seconds.",
+    writeFailed: "Not applied",
+    maxReached: "The maximum temperature is reached.",
+    errors: {
+      panel_not_a_room: "The panel can only change Controme rooms. Nothing was sent.",
+      panel_entry_not_loaded: "The Controme integration is not loaded. Nothing was sent.",
+      panel_write_not_allowed: "This room is not released for the panel. Nothing was sent.",
+      unknown: "The change could not be sent.",
+    },
   },
 };
 
@@ -596,6 +632,7 @@ a { color: inherit; text-decoration: none; }
 :host([narrow]) .avatar { margin-left: 12px; }
 :host([narrow]) .tabs { display: flex; }
 .tabs {
+  overflow-y: hidden;
   flex: 0 0 44px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
@@ -705,9 +742,80 @@ const ROOMS_CSS = `
 .value-target { text-align: right; }
 .value-big { display: block; margin-top: 3px; font-size: 36px; font-weight: 400; line-height: 42px; color: var(--text); }
 .value-small { display: block; margin-top: 3px; font-size: 24px; font-weight: 400; line-height: 42px; color: var(--text); }
-.card-note { margin-top: 44px; text-align: center; color: var(--text-2); }
+.card-note { margin-top: 35px; text-align: center; color: var(--text-2); }
 .card-note strong { display: block; color: var(--text); font-size: 14px; font-weight: 600; line-height: 18px; }
 .card-note span { display: block; margin-top: 9px; font-size: 14px; line-height: 18px; }
+.slider { position: relative; height: 26px; margin-top: 38px; border-radius: 13px; }
+.slider-track {
+  position: absolute;
+  inset: 10px 0 auto;
+  height: 6px;
+  border: 1px solid var(--track-line);
+  border-radius: 3px;
+  background: var(--track);
+  overflow: hidden;
+}
+.slider-fill { height: 100%; background: var(--fill); }
+/* The touch area of the handle is 44 px, the visible handle 26 px */
+.slider-handle {
+  position: absolute;
+  top: -9px;
+  width: 44px;
+  height: 44px;
+  margin-left: -9px;
+  touch-action: none;
+  cursor: grab;
+}
+.slider-handle::before {
+  content: "";
+  position: absolute;
+  inset: 9px;
+  border: 1px solid var(--track-line);
+  border-radius: 50%;
+  background: var(--handle);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+}
+.slider.is-dragging .slider-handle { cursor: grabbing; }
+.slider.is-locked .slider-handle { cursor: not-allowed; touch-action: auto; }
+.slider.is-locked .slider-handle::before { background: var(--track); box-shadow: none; }
+.slider.is-locked .slider-fill { opacity: 0.55; }
+.card-note .note-lock { display: inline-block; width: 14px; height: 14px; margin: 0 4px -2px 0; }
+.note-error strong { color: var(--danger); }
+.note-pending strong { color: var(--accent-text); }
+.duration { margin-top: 29px; text-align: center; }
+.duration-label { font-size: 14px; font-weight: 600; line-height: 18px; color: var(--text); }
+.duration-options { display: flex; justify-content: center; gap: 6px; margin-top: 6px; }
+.duration-options button {
+  min-width: 52px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+.duration-options button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--nav-active-bg);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.confirm { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line-soft); text-align: center; }
+.confirm-text { font-size: 14px; color: var(--text); overflow-wrap: anywhere; }
+.confirm-actions { display: flex; justify-content: center; gap: 8px; margin-top: 10px; }
+.confirm-actions button {
+  min-height: 36px;
+  padding: 0 16px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.confirm-yes { background: var(--accent-dark); color: #ffffff; }
+.confirm-no { border: 1px solid var(--line); color: var(--text-2); }
+.is-editing { color: var(--accent-text); }
+@media (pointer: coarse) {
+  .duration-options button, .confirm-actions button { min-height: 44px; }
+}
 @container (max-width: 1239px) { .room-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @container (max-width: 639px) {
   .room-grid { grid-template-columns: minmax(0, 1fr); }
@@ -737,6 +845,12 @@ export class ContromePanel extends Base {
     this._renderWaiting = false;
     this._drag = null;
     this._expanded = new Map();
+    this._write = new Map();
+    this._durations = new Map();
+    this._pendingTimers = new Map();
+    this._writeEntities = new Set();
+    this._busy = false;
+    this._configLoading = false;
     this._closedFloors = new Set();
     this.attachShadow({ mode: "open" });
     const style = document.createElement("style");
@@ -796,6 +910,7 @@ export class ContromePanel extends Base {
   }
 
   connectedCallback() {
+    if (this._hass) this._loadConfig();
     this._queueRender();
   }
 
@@ -803,9 +918,32 @@ export class ContromePanel extends Base {
     if (this._frame !== null) cancelAnimationFrame(this._frame);
     this._frame = null;
     this._renderWaiting = false;
+    this._drag = null;
+    for (const timer of this._pendingTimers.values()) clearTimeout(timer);
+    this._pendingTimers.clear();
+    // A waiting confirmation is forgotten, a pending value is shown again by the state
+    this._write.clear();
   }
 
-  _onFirstHass() {}
+  _onFirstHass() {
+    this._loadConfig();
+  }
+
+  /** Read the allowlist from the integration; without an answer everything stays locked. */
+  async _loadConfig() {
+    if (this._configLoading || !this._hass) return;
+    this._configLoading = true;
+    let entities = [];
+    try {
+      const answer = await this._hass.callWS({ type: "controme/panel/config" });
+      entities = Array.isArray(answer?.write_entities) ? answer.write_entities : [];
+    } catch (_err) {
+      entities = [];
+    }
+    this._configLoading = false;
+    this._writeEntities = new Set(entities);
+    this._queueRender();
+  }
 
   _texts() {
     const language = String(this._hass?.language ?? "en").toLowerCase();
@@ -889,7 +1027,9 @@ export class ContromePanel extends Base {
     return changed;
   }
 
-  _onEntitiesChanged() {}
+  _onEntitiesChanged() {
+    if (this._hass) this._loadConfig();
+  }
 
   /** Bundle updates per frame and never render while a slider is being dragged. */
   _queueRender() {
@@ -911,6 +1051,7 @@ export class ContromePanel extends Base {
       return;
     }
     this._renderWaiting = false;
+    this._syncPending();
     this._template.innerHTML = this._renderApp();
     morph(this._app, this._template.content.firstElementChild);
   }
@@ -1005,6 +1146,18 @@ export class ContromePanel extends Base {
       case "toggle-all":
         this._toggleAll(target.dataset.floor);
         break;
+      case "duration":
+        this._durations.set(target.dataset.room, Number(target.dataset.minutes));
+        this._render();
+        break;
+      case "write-confirm":
+        // Only this click sends something, see writeReducer
+        this._confirmWrite(target.dataset.room);
+        break;
+      case "write-cancel":
+        this._dispatchWrite(target.dataset.room, { type: "cancel" });
+        this._render();
+        break;
       // -- click actions --
       default:
         break;
@@ -1087,6 +1240,10 @@ export class ContromePanel extends Base {
   }
 
   _targetText(room) {
+    const state = this._write.get(room.climateId);
+    if (state && isNumber(state.value)) {
+      return `<span class="is-editing">${degrees(state.value)}</span>`;
+    }
     return degrees(room.target);
   }
 
@@ -1095,20 +1252,244 @@ export class ContromePanel extends Base {
     if (!room.available) {
       return `<div class="card-note"><strong>${escapeHtml(texts.unavailable)}</strong><span>${escapeHtml(texts.unavailableHint)}</span></div>`;
     }
-    return "";
+    const allowed = this._writeEntities.has(room.climateId);
+    const range = sliderRange(room.target, room.maxTemp ?? undefined);
+    if (!range) return "";
+    const state = this._write.get(room.climateId) ?? WRITE_IDLE;
+    const shown = isNumber(state.value) ? state.value : range.min;
+    return `${this._sliderHtml(room, range, shown, allowed, state)}${this._belowSlider(room, range, allowed, state)}`;
+  }
+
+  _sliderHtml(room, range, value, allowed, state) {
+    const texts = this._texts();
+    const usable = allowed && range.max > range.min && (state.phase === "idle" || state.phase === "drag" || state.phase === "confirm" || state.phase === "error");
+    const ratio = ratioFromValue(value, range);
+    const label = allowed ? `${room.name}: ${texts.raise}` : `${room.name}: ${texts.readOnly}`;
+    return `<div class="slider${usable ? "" : " is-locked"}" data-room="${escapeHtml(room.climateId)}">
+      <div class="slider-track"><div class="slider-fill" style="width:calc(13px + (100% - 26px) * ${ratio.toFixed(4)})"></div></div>
+      <div class="slider-handle" role="slider" tabindex="${usable ? "0" : "-1"}" data-role="handle"
+        style="left:calc((100% - 26px) * ${ratio.toFixed(4)})"
+        aria-label="${escapeHtml(label)}" aria-valuemin="${range.min}" aria-valuemax="${range.max}" aria-valuenow="${value}"
+        aria-valuetext="${escapeHtml(degrees(value))}"${usable ? "" : ' aria-disabled="true"'}></div>
+    </div>`;
+  }
+
+  _belowSlider(room, range, allowed, state) {
+    const texts = this._texts();
+    if (!allowed) {
+      return `<div class="card-note"><strong><span class="note-lock">${icon("lock")}</span>${escapeHtml(texts.readOnly)}</strong><span>${escapeHtml(texts.readOnlyHint)}</span></div>`;
+    }
+    if (state.phase === "sending" || state.phase === "pending") {
+      return `<div class="card-note note-pending" role="status"><strong>${escapeHtml(texts.pending)}</strong><span>${escapeHtml(texts.pendingHint)}</span></div>`;
+    }
+    if (range.max <= range.min) {
+      return `<div class="card-note"><span>${escapeHtml(texts.maxReached)}</span></div>`;
+    }
+    const duration = this._durationOf(room.climateId);
+    const options = DURATIONS.map(
+      (minutes) => `<button type="button" data-action="duration" data-room="${escapeHtml(room.climateId)}" data-minutes="${minutes}"
+        aria-pressed="${minutes === duration ? "true" : "false"}">${escapeHtml(texts.durations[minutes])}</button>`
+    ).join("");
+    const error = state.phase === "error"
+      ? `<div class="card-note note-error" role="alert"><strong>${escapeHtml(texts.writeFailed)}</strong><span>${escapeHtml(state.message)}</span></div>`
+      : "";
+    const question = state.phase === "confirm"
+      ? `<div class="confirm" role="group">
+          <div class="confirm-text">${escapeHtml(texts.confirmQuestion(room.name, `${state.value.toFixed(1)} °C`, texts.durations[duration]))}</div>
+          <div class="confirm-actions">
+            <button type="button" class="confirm-yes" data-action="write-confirm" data-room="${escapeHtml(room.climateId)}">${escapeHtml(texts.confirm)}</button>
+            <button type="button" class="confirm-no" data-action="write-cancel" data-room="${escapeHtml(room.climateId)}">${escapeHtml(texts.cancel)}</button>
+          </div>
+        </div>`
+      : "";
+    return `<div class="duration" role="group" aria-label="${escapeHtml(texts.duration)}">
+      <div class="duration-label">${escapeHtml(texts.duration)}</div>
+      <div class="duration-options">${options}</div>
+    </div>${question}${error}`;
+  }
+
+  _durationOf(entityId) {
+    return this._durations.get(entityId) ?? DEFAULT_DURATION;
+  }
+
+  _roomOf(entityId) {
+    return collectRooms(this._hass).find((room) => room.climateId === entityId);
+  }
+
+  _writeContext(room) {
+    const range = sliderRange(room.target, room.maxTemp ?? undefined);
+    return {
+      allowed: this._writeEntities.has(room.climateId),
+      available: room.available,
+      busy: this._busy,
+      base: range ? range.min : null,
+      min: range ? range.min : 0,
+      max: range ? range.max : 0,
+      duration: this._durationOf(room.climateId),
+    };
+  }
+
+  /** Run an event of the write state machine for a room; only "confirm" can return a value to send. */
+  _dispatchWrite(entityId, event) {
+    const room = this._roomOf(entityId);
+    if (!room) return null;
+    const state = this._write.get(entityId) ?? WRITE_IDLE;
+    const result = writeReducer(state, event, this._writeContext(room));
+    if (result.state.phase === "idle") this._write.delete(entityId);
+    else this._write.set(entityId, result.state);
+    return result;
+  }
+
+  async _confirmWrite(entityId) {
+    const result = this._dispatchWrite(entityId, { type: "confirm" });
+    if (!result?.send) {
+      this._render();
+      return;
+    }
+    this._busy = true;
+    this._render();
+    try {
+      await this._hass.callWS({
+        type: "controme/panel/set_temporary_temperature",
+        entity_id: entityId,
+        temperature: result.send.temperature,
+        duration: result.send.duration,
+      });
+      this._dispatchWrite(entityId, { type: "sent" });
+      this._pendingTimers.set(entityId, setTimeout(() => {
+        this._pendingTimers.delete(entityId);
+        this._dispatchWrite(entityId, { type: "timeout" });
+        this._queueRender();
+      }, PENDING_TIMEOUT_MS));
+    } catch (err) {
+      const texts = this._texts();
+      const message = texts.errors[err?.translation_key] ?? err?.message ?? texts.errors.unknown;
+      this._dispatchWrite(entityId, { type: "failed", message });
+      // The allowlist may have changed in the meantime
+      this._loadConfig();
+    } finally {
+      this._busy = false;
+      this._queueRender();
+    }
+  }
+
+  /** End the "being applied" display as soon as the state reports the sent value. */
+  _syncPending() {
+    for (const [entityId, state] of [...this._write]) {
+      if (state.phase !== "pending") continue;
+      const room = this._roomOf(entityId);
+      if (!room) continue;
+      this._dispatchWrite(entityId, { type: "target", value: room.target });
+      if (!this._write.has(entityId) && this._pendingTimers.has(entityId)) {
+        clearTimeout(this._pendingTimers.get(entityId));
+        this._pendingTimers.delete(entityId);
+      }
+    }
   }
 
   // -- methods --
 
-  _onKeyDown(_event) {}
+  _onKeyDown(event) {
+    if (!(event.target instanceof Element)) return;
+    // -- key handlers --
+    const card = event.target.closest(".room-card");
+    if (event.key === "Escape" && card) {
+      const slider = card.querySelector(".slider");
+      if (slider && this._write.has(slider.dataset.room)) {
+        this._cancelDrag();
+        this._dispatchWrite(slider.dataset.room, { type: "cancel" });
+        this._render();
+      }
+      return;
+    }
+    const handle = event.target.closest('[data-role="handle"]');
+    if (!handle || handle.getAttribute("aria-disabled") === "true") return;
+    const entityId = handle.closest(".slider").dataset.room;
+    const steps = { ArrowRight: TEMP_STEP, ArrowUp: TEMP_STEP, ArrowLeft: -TEMP_STEP, ArrowDown: -TEMP_STEP };
+    if (event.key in steps) {
+      event.preventDefault();
+      this._dispatchWrite(entityId, { type: "step", delta: steps[event.key] });
+      this._render();
+    } else if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      const room = this._roomOf(entityId);
+      const context = room && this._writeContext(room);
+      if (context) {
+        const value = clampToStep(event.key === "Home" ? context.min : context.max, context.min, context.max);
+        this._dispatchWrite(entityId, { type: "drag", value });
+        this._render();
+      }
+    } else if (event.key === "Enter" && !event.repeat) {
+      // Enter only opens the confirmation
+      event.preventDefault();
+      this._dispatchWrite(entityId, { type: "release" });
+      this._render();
+    }
+  }
 
-  _onPointerDown(_event) {}
+  _onPointerDown(event) {
+    if (!(event.target instanceof Element)) return;
+    // -- pointer down handlers --
+    const handle = event.target.closest('[data-role="handle"]');
+    if (!handle || handle.getAttribute("aria-disabled") === "true" || event.button !== 0) return;
+    const slider = handle.closest(".slider");
+    const room = this._roomOf(slider.dataset.room);
+    const context = room && this._writeContext(room);
+    if (!context?.allowed || !context.available || context.max <= context.min) return;
+    event.preventDefault();
+    handle.focus();
+    handle.setPointerCapture?.(event.pointerId);
+    this._drag = { entityId: room.climateId, pointerId: event.pointerId, slider, handle, range: { min: context.min, max: context.max } };
+    slider.classList.add("is-dragging");
+    this._moveDrag(event);
+  }
 
-  _onPointerMove(_event) {}
+  _onPointerMove(event) {
+    // -- pointer move handlers --
+    if (this._drag?.pointerId === event.pointerId) this._moveDrag(event);
+  }
 
-  _onPointerUp(_event) {}
+  _moveDrag(event) {
+    const { slider, handle, range, entityId } = this._drag;
+    const rect = slider.getBoundingClientRect();
+    const usable = rect.width - 26;
+    if (usable <= 0) return;
+    const value = valueFromRatio((event.clientX - rect.left - 13) / usable, range);
+    this._dispatchWrite(entityId, { type: "drag", value });
+    // Only the slider and the target value are updated while dragging, nothing else renders
+    const ratio = ratioFromValue(value, range).toFixed(4);
+    handle.style.left = `calc((100% - 26px) * ${ratio})`;
+    handle.setAttribute("aria-valuenow", String(value));
+    handle.setAttribute("aria-valuetext", degrees(value));
+    slider.querySelector(".slider-fill").style.width = `calc(13px + (100% - 26px) * ${ratio})`;
+    const target = slider.closest(".room-card").querySelector(".value-small");
+    target.innerHTML = `<span class="is-editing">${degrees(value)}</span>`;
+  }
 
-  _onPointerCancel(_event) {}
+  _onPointerUp(event) {
+    // -- pointer up handlers --
+    if (this._drag?.pointerId !== event.pointerId) return;
+    const { entityId } = this._drag;
+    this._cancelDrag();
+    // Releasing only opens the confirmation
+    this._dispatchWrite(entityId, { type: "release" });
+    this._render();
+  }
+
+  _onPointerCancel(event) {
+    // -- pointer cancel handlers --
+    if (this._drag?.pointerId !== event.pointerId) return;
+    const { entityId } = this._drag;
+    this._cancelDrag();
+    this._dispatchWrite(entityId, { type: "cancel" });
+    this._render();
+  }
+
+  _cancelDrag() {
+    if (!this._drag) return;
+    this._drag.slider.classList.remove("is-dragging");
+    this._drag = null;
+  }
 }
 
 if (globalThis.customElements && !customElements.get("controme-panel")) {
