@@ -4,6 +4,7 @@ Run with: python tests/test_read_features.py
 """
 import asyncio
 import copy
+import hashlib
 import json
 import logging
 from datetime import timedelta, timezone
@@ -17,7 +18,7 @@ import ha_stubs  # noqa: E402
 ha_stubs.install(timezone(timedelta(hours=1)))
 
 import custom_components.controme as integration  # noqa: E402
-from custom_components.controme import binary_sensor, climate, helpers, sensor  # noqa: E402
+from custom_components.controme import binary_sensor, climate, helpers, panel, sensor  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 FIXTURE_DATA = json.loads((FIXTURES / "temps.json").read_text(encoding="utf-8"))
@@ -438,6 +439,38 @@ class FakeDeviceRegistry:
         return type("Device", (), {"id": "hub-device"})()
 
 
+class FakeHttp:
+    def __init__(self):
+        self.registered = []
+
+    async def async_register_static_paths(self, configs):
+        self.registered.extend(configs)
+
+
+class PanelHass:
+    """What the panel registration needs from hass; entries are set by the test."""
+
+    def __init__(self, entries=()):
+        self.data = {}
+        self.http = FakeHttp()
+        self.jobs = []
+        outer = self
+
+        class ConfigEntries:
+            def async_entries(self, domain):
+                return list(entries)
+
+            async def async_unload_platforms(self, entry, platforms):
+                return outer.unload_result
+
+        self.unload_result = True
+        self.config_entries = ConfigEntries()
+
+    async def async_add_executor_job(self, func, *args):
+        self.jobs.append(func)
+        return func(*args)
+
+
 def run_setup_entry(info_response):
     """Run async_setup_entry with a fake coordinator and device registry; return the registry."""
     registry = FakeDeviceRegistry()
@@ -457,7 +490,8 @@ def run_setup_entry(info_response):
     entry = make_entry()
     entry.add_update_listener = lambda listener: None
     entry.async_on_unload = lambda func: None
-    hass = type("Hass", (), {"config_entries": ConfigEntries()})()
+    hass = PanelHass()
+    hass.config_entries = ConfigEntries()
     original = integration.ContromeDataUpdateCoordinator, getattr(device_registry_module, "async_get")
     integration.ContromeDataUpdateCoordinator = SetupCoordinator
     device_registry_module.async_get = lambda hass: registry
@@ -645,6 +679,83 @@ def test_coordinator_scene_errors_keep_list():
     fresh, _module = make_real_coordinator()
     update(fresh, TimeoutError())
     assert fresh.scenes is None
+
+
+# S7-04: panel registration
+def panel_entry(entry_id, state="LOADED"):
+    return type("Entry", (), {"entry_id": entry_id, "state": state})()
+
+
+def test_panel_registration():
+    ha_stubs.PANELS.clear()
+    hass = PanelHass()
+    asyncio.run(panel.async_setup_panel(hass))
+    config = ha_stubs.PANELS["controme-dashboard"]
+    assert config["webcomponent_name"] == "controme-panel"
+    assert config["sidebar_title"] == "Controme"
+    assert config["require_admin"] is False
+    assert "embed_iframe" not in config
+    digest = hashlib.sha256(panel.FRONTEND_FILE.read_bytes()).hexdigest()[:12]
+    assert config["module_url"] == f"/controme_static/controme-panel.js?v={digest}"
+    # The hash is calculated in the executor, no blocking file access in the event loop
+    assert hass.jobs == [panel._frontend_hash]
+    [static] = hass.http.registered
+    assert static.url_path == "/controme_static" and static.path == str(panel.FRONTEND_DIR)
+    assert Path(static.path, "controme-panel.js").is_file()
+
+
+def test_panel_second_entry_unload_and_reload():
+    ha_stubs.PANELS.clear()
+    first, second = panel_entry("a"), panel_entry("b")
+    hass = PanelHass([first, second])
+    # A second entry neither registers the path again nor raises "Overwriting panel"
+    asyncio.run(panel.async_setup_panel(hass))
+    asyncio.run(panel.async_setup_panel(hass))
+    assert len(hass.http.registered) == 1 and "controme-dashboard" in ha_stubs.PANELS
+    # Unloading one of two keeps the panel, the last one removes it
+    assert asyncio.run(integration.async_unload_entry(hass, first)) is True
+    assert "controme-dashboard" in ha_stubs.PANELS
+    first.state = "NOT_LOADED"
+    assert asyncio.run(integration.async_unload_entry(hass, second)) is True
+    assert "controme-dashboard" not in ha_stubs.PANELS
+    # A reload (options) creates the panel again without a second static path
+    asyncio.run(panel.async_setup_panel(hass))
+    assert "controme-dashboard" in ha_stubs.PANELS and len(hass.http.registered) == 1
+    # A failed unload keeps the panel
+    hass.unload_result = False
+    first.state = "NOT_LOADED"
+    assert asyncio.run(integration.async_unload_entry(hass, second)) is False
+    assert "controme-dashboard" in ha_stubs.PANELS
+    # Unloading without a panel does not fail
+    hass.unload_result = True
+    ha_stubs.PANELS.clear()
+    assert asyncio.run(integration.async_unload_entry(hass, second)) is True
+
+
+def test_panel_missing_file_does_not_fail_setup():
+    ha_stubs.PANELS.clear()
+    hass = PanelHass()
+    original = panel._frontend_hash
+
+    def missing():
+        raise OSError("gone")
+
+    panel._frontend_hash = missing
+    try:
+        asyncio.run(panel.async_setup_panel(hass))
+    finally:
+        panel._frontend_hash = original
+    assert ha_stubs.PANELS == {} and hass.http.registered == []
+
+
+def test_manifest_dependencies_and_version():
+    manifest = json.loads((ha_stubs.ROOT / "custom_components" / "controme" / "manifest.json")
+                          .read_text(encoding="utf-8"))
+    assert manifest["version"] == "2.4.0"
+    assert manifest["dependencies"] == ["http", "websocket_api"]
+    assert manifest["after_dependencies"] == ["panel_custom"]
+    keys = list(manifest)
+    assert keys[:2] == ["domain", "name"] and keys[2:] == sorted(keys[2:])
 
 
 # S7-02: one sensor per output

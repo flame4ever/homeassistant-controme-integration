@@ -1,5 +1,6 @@
 """The Controme integration."""
 import logging
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.const import Platform
 from homeassistant.helpers import config_validation as cv
@@ -8,6 +9,7 @@ from .coordinator import ContromeConfigEntry, ContromeDataUpdateCoordinator
 from .api import SHORT_REQUEST_TIMEOUT, async_get_json, info_read_url
 from .const import DOMAIN, CONF_HAUS_ID, CONF_API_URL
 from .helpers import hub_versions
+from .panel import async_remove_panel, async_setup_panel
 from .services import async_setup_services
 from .websocket import async_setup_websocket
 
@@ -55,6 +57,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ContromeConfigEntry) -> 
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await async_setup_panel(hass)
     return True
 
 async def async_get_hub_versions(hass: HomeAssistant, base_url: str, house_id: str) -> dict[str, str]:
@@ -74,5 +77,11 @@ async def _async_update_listener(hass: HomeAssistant, entry: ContromeConfigEntry
     await hass.config_entries.async_reload(entry.entry_id)
 
 async def async_unload_entry(hass: HomeAssistant, entry: ContromeConfigEntry) -> bool:
-    """Unload a config entry."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    """Unload a config entry, the panel goes away with the last one."""
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded and not any(
+        other.entry_id != entry.entry_id and other.state is ConfigEntryState.LOADED
+        for other in hass.config_entries.async_entries(DOMAIN)
+    ):
+        async_remove_panel(hass)
+    return unloaded

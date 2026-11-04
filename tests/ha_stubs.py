@@ -151,6 +151,22 @@ def cv_entity_id(value):
     return value.lower()
 
 
+class StaticPathConfig:
+    def __init__(self, url_path, path, cache_headers=True):
+        self.url_path, self.path, self.cache_headers = url_path, path, cache_headers
+
+
+# The panels registered via panel_custom, by URL path
+PANELS = {}
+
+
+async def async_register_panel(hass, frontend_url_path, **kwargs):
+    """Like panel_custom: overwriting an existing panel raises ValueError."""
+    if frontend_url_path in PANELS:
+        raise ValueError(f"Overwriting panel {frontend_url_path}")
+    PANELS[frontend_url_path] = kwargs
+
+
 def websocket_command(schema):
     """Like websocket_api.websocket_command: remember the schema on the handler."""
     def decorator(func):
@@ -270,6 +286,8 @@ _MODULES = [
     "homeassistant.helpers.config_validation", "homeassistant.helpers.entity",
     "homeassistant.helpers.event", "homeassistant.helpers.service",
     "homeassistant.helpers.entity_registry", "homeassistant.components.websocket_api",
+    "homeassistant.components.frontend", "homeassistant.components.panel_custom",
+    "homeassistant.components.http",
     "homeassistant.components", "homeassistant.components.climate",
     "homeassistant.components.sensor", "homeassistant.components.binary_sensor",
     "homeassistant.util", "homeassistant.util.dt", "voluptuous", "aiohttp",
@@ -311,6 +329,10 @@ def install(time_zone):
     modules["homeassistant.const"].PERCENTAGE = "%"
     modules["homeassistant.const"].ATTR_ENTITY_ID = "entity_id"
     modules["homeassistant.helpers.config_validation"].entity_id = cv_entity_id
+    modules["homeassistant.components.http"].StaticPathConfig = StaticPathConfig
+    modules["homeassistant.components.panel_custom"].async_register_panel = async_register_panel
+    modules["homeassistant.components.frontend"].async_panel_exists = lambda hass, path: path in PANELS
+    modules["homeassistant.components.frontend"].async_remove_panel = lambda hass, path: PANELS.pop(path)
     websocket_api = modules["homeassistant.components.websocket_api"]
     websocket_api.registered = []
     websocket_api.websocket_command = websocket_command
