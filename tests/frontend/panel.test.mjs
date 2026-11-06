@@ -33,6 +33,7 @@ import {
   meanPerFrame,
   ratioFromValue,
   scalePercent,
+  sidebarHidden,
   sliderRange,
   stateNumber,
   statisticsToSlots,
@@ -468,6 +469,25 @@ test("the only writing command is sent from the confirmation", () => {
   const handlers = source.slice(source.indexOf("  _onKeyDown(event)"), source.indexOf("  _cancelDrag()"));
   assert.ok(!handlers.includes('type: "confirm"'));
   assert.ok(!handlers.includes("callWS"));
+});
+
+test("the menu button stays reachable with a hidden sidebar", () => {
+  assert.equal(sidebarHidden({ dockedSidebar: "always_hidden" }), true);
+  assert.equal(sidebarHidden({ dockedSidebar: "docked" }), false);
+  assert.equal(sidebarHidden({ dockedSidebar: "auto" }), false);
+  assert.equal(sidebarHidden({}), false);
+  assert.equal(sidebarHidden(undefined), false);
+});
+
+test("the sidebar of the panel leads back to Home Assistant for every user", () => {
+  const source = readFileSync(SOURCE_URL, "utf8");
+  const foot = source.slice(source.indexOf('<div class="side-foot">'), source.indexOf("</aside>"));
+  assert.ok(foot.includes('data-action="open-home"'));
+  // Only the configuration is limited to admins
+  assert.ok(foot.indexOf("is_admin") < foot.indexOf("open-config"));
+  const withoutAdmin = foot.replace(/\$\{user\?\.is_admin \? `[\s\S]*?` : ""\}/g, "");
+  assert.ok(withoutAdmin.includes('data-action="open-home"'));
+  assert.ok(!withoutAdmin.includes('data-action="open-config"'));
 });
 
 test("static check of the panel file", () => {

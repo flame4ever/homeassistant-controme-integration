@@ -15,6 +15,8 @@ const VIEW_ROOM = "room";
 const ROUTE_SEGMENTS = { [VIEW_ROOMS]: "raeume", [VIEW_PRO]: "pro", [VIEW_TIMELAPSE]: "zeitraffer", [VIEW_ROOM]: "raum" };
 const DEFAULT_PREFIX = "/controme-dashboard";
 const CONFIG_PATH = "/config/integrations/integration/controme";
+// Home Assistant opens the default dashboard of the user for the root path
+const HOME_PATH = "/";
 
 // Temperature scale of the bars in °C
 export const SCALE_MIN = 15;
@@ -433,6 +435,11 @@ export function groupFloors(rooms) {
   return sorted;
 }
 
+/** True if the user hid the sidebar of Home Assistant, then only the menu button opens it. */
+export function sidebarHidden(hass) {
+  return hass?.dockedSidebar === "always_hidden";
+}
+
 const TEXTS = {
   de: {
     rooms: "Räume",
@@ -442,6 +449,7 @@ const TEXTS = {
     compact: "Kompakt",
     expert: "Experte",
     menu: "Menü",
+    home: "Home Assistant",
     viewMode: "Ansicht",
     loading: "Daten werden geladen …",
     noRooms: "Keine Controme-Räume gefunden.",
@@ -513,6 +521,7 @@ const TEXTS = {
     compact: "Compact",
     expert: "Expert",
     menu: "Menu",
+    home: "Home Assistant",
     viewMode: "View",
     loading: "Loading data …",
     noRooms: "No Controme rooms found.",
@@ -587,6 +596,7 @@ const ICON_PATHS = {
   chevronDoubleDown: "M16.59,5.59L18,7L12,13L6,7L7.41,5.59L12,10.17L16.59,5.59M16.59,11.59L18,13L12,19L6,13L7.41,11.59L12,16.17L16.59,11.59Z",
   cog: "M12,8A4,4 0 0,1 16,12A4,4 0 0,1 12,16A4,4 0 0,1 8,12A4,4 0 0,1 12,8M12,10A2,2 0 0,0 10,12A2,2 0 0,0 12,14A2,2 0 0,0 14,12A2,2 0 0,0 12,10M10,22C9.75,22 9.54,21.82 9.5,21.58L9.13,18.93C8.5,18.68 7.96,18.34 7.44,17.94L4.95,18.95C4.73,19.03 4.46,18.95 4.34,18.73L2.34,15.27C2.21,15.05 2.27,14.78 2.46,14.63L4.57,12.97L4.5,12L4.57,11L2.46,9.37C2.27,9.22 2.21,8.95 2.34,8.73L4.34,5.27C4.46,5.05 4.73,4.96 4.95,5.05L7.44,6.05C7.96,5.66 8.5,5.32 9.13,5.07L9.5,2.42C9.54,2.18 9.75,2 10,2H14C14.25,2 14.46,2.18 14.5,2.42L14.87,5.07C15.5,5.32 16.04,5.66 16.56,6.05L19.05,5.05C19.27,4.96 19.54,5.05 19.66,5.27L21.66,8.73C21.79,8.95 21.73,9.22 21.54,9.37L19.43,11L19.5,12L19.43,13L21.54,14.63C21.73,14.78 21.79,15.05 21.66,15.27L19.66,18.73C19.54,18.95 19.27,19.04 19.05,18.95L16.56,17.95C16.04,18.34 15.5,18.68 14.87,18.93L14.5,21.58C14.46,21.82 14.25,22 14,22H10M11.25,4L10.88,6.61C9.68,6.86 8.62,7.5 7.85,8.39L5.44,7.35L4.69,8.65L6.8,10.2C6.4,11.37 6.4,12.64 6.8,13.8L4.68,15.36L5.43,16.66L7.86,15.62C8.63,16.5 9.68,17.14 10.87,17.38L11.24,20H12.76L13.13,17.39C14.32,17.14 15.37,16.5 16.14,15.62L18.57,16.66L19.32,15.36L17.2,13.81C17.6,12.64 17.6,11.37 17.2,10.2L19.31,8.65L18.56,7.35L16.15,8.39C15.38,7.5 14.32,6.86 13.12,6.62L12.75,4H11.25Z",
   menu: "M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z",
+  homeAssistant: "M21.8,13H20V21H13V17.67L15.79,14.88L16.5,15C17.66,15 18.6,14.06 18.6,12.9C18.6,11.74 17.66,10.8 16.5,10.8A2.1,2.1 0 0,0 14.4,12.9L14.5,13.61L13,15.13V9.65C13.66,9.29 14.1,8.6 14.1,7.8A2.1,2.1 0 0,0 12,5.7A2.1,2.1 0 0,0 9.9,7.8C9.9,8.6 10.34,9.29 11,9.65V15.13L9.5,13.61L9.6,12.9A2.1,2.1 0 0,0 7.5,10.8A2.1,2.1 0 0,0 5.4,12.9A2.1,2.1 0 0,0 7.5,15L8.21,14.88L11,17.67V21H4V13H2.25C1.83,13 1.42,13 1.42,12.79C1.43,12.57 1.85,12.15 2.28,11.72L11,3C11.33,2.67 11.67,2.33 12,2.33C12.33,2.33 12.67,2.67 13,3L17,7V6H19V9L21.78,11.78C22.18,12.18 22.59,12.59 22.6,12.8C22.6,13 22.2,13 21.8,13M7.5,12A0.9,0.9 0 0,1 8.4,12.9A0.9,0.9 0 0,1 7.5,13.8A0.9,0.9 0 0,1 6.6,12.9A0.9,0.9 0 0,1 7.5,12M16.5,12C17,12 17.4,12.4 17.4,12.9C17.4,13.4 17,13.8 16.5,13.8A0.9,0.9 0 0,1 15.6,12.9A0.9,0.9 0 0,1 16.5,12M12,6.9C12.5,6.9 12.9,7.3 12.9,7.8C12.9,8.3 12.5,8.7 12,8.7C11.5,8.7 11.1,8.3 11.1,7.8C11.1,7.3 11.5,6.9 12,6.9Z",
   lock: "M12,17C10.89,17 10,16.1 10,15C10,13.89 10.89,13 12,13A2,2 0 0,1 14,15A2,2 0 0,1 12,17M18,20V10H6V20H18M18,8A2,2 0 0,1 20,10V20A2,2 0 0,1 18,22H6C4.89,22 4,21.1 4,20V10C4,8.89 4.89,8 6,8H7V6A5,5 0 0,1 12,1A5,5 0 0,1 17,6V8H18M12,3A3,3 0 0,0 9,6V8H15V6A3,3 0 0,0 12,3Z",
   close: "M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z",
   pencil: "M20.71,7.04C21.1,6.65 21.1,6 20.71,5.63L18.37,3.29C18,2.9 17.35,2.9 16.96,3.29L15.12,5.12L18.87,8.87M3,17.25V21H6.75L17.81,9.93L14.06,6.18L3,17.25Z",
@@ -820,7 +830,7 @@ a { color: inherit; text-decoration: none; }
   border-radius: 8px 0 0 8px;
   background: var(--nav-marker);
 }
-.side-foot { flex: 0 0 62px; border-top: 1px solid var(--line); }
+.side-foot { flex: 0 0 auto; border-top: 1px solid var(--line); }
 .side-link {
   display: flex;
   align-items: center;
@@ -896,6 +906,9 @@ a { color: inherit; text-decoration: none; }
 :host([narrow]) .topbar-title { display: block; }
 :host([narrow]) .avatar { margin-left: 12px; }
 :host([narrow]) .tabs { display: flex; }
+/* A hidden Home Assistant sidebar is only reachable through the menu button */
+:host([sidebar-hidden]) .menu-button { display: block; }
+:host([sidebar-hidden]) .topbar { padding-left: 4px; }
 .tabs {
   overflow-y: hidden;
   flex: 0 0 45px;
@@ -1442,6 +1455,7 @@ export class ContromePanel extends Base {
     const first = !this._hass;
     this._hass = hass;
     this.toggleAttribute("dark", Boolean(hass?.themes?.darkMode));
+    this.toggleAttribute("sidebar-hidden", sidebarHidden(hass));
     if (!hass) return;
     if (first) this._onFirstHass();
     if (this._hassChanged(hass)) this._queueRender();
@@ -1704,7 +1718,10 @@ export class ContromePanel extends Base {
       <aside class="sidebar">
         <div class="brand">Controme</div>
         <nav class="nav" aria-label="Controme">${nav}</nav>
-        ${user?.is_admin ? `<div class="side-foot"><a class="side-link" href="${CONFIG_PATH}" data-action="open-config"><span class="nav-icon">${icon("cog")}</span>${escapeHtml(texts.config)}</a></div>` : ""}
+        <div class="side-foot">
+          ${user?.is_admin ? `<a class="side-link" href="${CONFIG_PATH}" data-action="open-config"><span class="nav-icon">${icon("cog")}</span>${escapeHtml(texts.config)}</a>` : ""}
+          <a class="side-link" href="${HOME_PATH}" data-action="open-home"><span class="nav-icon">${icon("homeAssistant")}</span>${escapeHtml(texts.home)}</a>
+        </div>
       </aside>
       <div class="column">
         <header class="topbar">
@@ -1760,8 +1777,11 @@ export class ContromePanel extends Base {
         this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true }));
         break;
       case "open-config":
+      case "open-home":
+        // With a modifier the browser opens the link itself, e.g. in a new tab
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) break;
         event.preventDefault();
-        this._navigatePath(CONFIG_PATH);
+        this._navigatePath(target.dataset.action === "open-home" ? HOME_PATH : CONFIG_PATH);
         break;
       case "toggle-card":
         this._toggleCard(target.dataset.room);
