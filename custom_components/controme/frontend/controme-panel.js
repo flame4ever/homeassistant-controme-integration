@@ -968,6 +968,8 @@ const ROOMS_CSS = `
 .room-card:hover { box-shadow: 0 6px 16px var(--shadow); }
 :host([dark]) .room-card { border-color: color-mix(in srgb, var(--frame, var(--line)) 75%, white); }
 .room-card.is-expanded { min-height: 356px; }
+/* A closed card keeps its own height next to an open one, open cards in a row stay equal */
+.room-card:not(.is-expanded) { align-self: start; }
 .room-card.is-unavailable { border-style: dashed; }
 .card-head { display: flex; align-items: center; min-height: 50px; padding-right: 32px; }
 .tile {

@@ -490,6 +490,14 @@ test("the sidebar of the panel leads back to Home Assistant for every user", () 
   assert.ok(!withoutAdmin.includes('data-action="open-config"'));
 });
 
+test("a closed card is not stretched to the height of an open one", () => {
+  const source = readFileSync(SOURCE_URL, "utf8");
+  assert.ok(source.includes(".room-card:not(.is-expanded) { align-self: start; }"));
+  // Open cards next to each other still stretch to the same height
+  const grid = source.slice(source.indexOf(".room-grid {"), source.indexOf("}", source.indexOf(".room-grid {")));
+  assert.ok(!grid.includes("align-items"));
+});
+
 test("static check of the panel file", () => {
   const source = readFileSync(SOURCE_URL, "utf8");
   assert.ok(!source.includes("callService"), "the panel must not call services");
