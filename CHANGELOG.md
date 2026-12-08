@@ -7,6 +7,7 @@
 - **Temporary raise from the panel**: For rooms released in the options the slider raises the target temporarily (up to +5 K, at most 30 °C, 30 minutes to 3 hours). Releasing the slider only opens a confirmation, only "Bestätigen" sends. Empty by default, so everything is read only.
 - **Temporary state in the panel**: On firmwares that report `temporary_mode`, `temporary_until` and `permanent_target_temperature` the card shows "Danach: 21,0° um 17:30" and a raise starts from the permanent target. The tested firmware does not report them.
 - **Running raise in the panel**: The integration remembers a raise with a duration (`raise_until`, `raise_previous_target`, not recorded, kept across a restart). The card shows the estimated remaining time and offers to end it, to change its duration and "Dauerhaft übernehmen", each with a confirmation, through the new commands `controme/panel/reset_temporary_temperature` and `controme/panel/keep_temporary_temperature` with the checks of the allowlist. `controme.reset_temporary_temperature` now also works for such a raise on firmwares without `perm_solltemperatur`.
+- **Weekly schedule** (panel): Released rooms get "Zeitprogramm" with an editor for one week of switching points (up to 12 per day, copy a day to Mon-Fri, Sat-Sun or all days). The integration stores them in Home Assistant and sets the target temperature permanently at every due switching point, only for rooms on the allowlist. During a running temporary value a switching point becomes the value to return to (`schedule_return_target`): ✕ sends it, and it is set when the temporary value ends by itself. New commands `controme/panel/schedules` and `controme/panel/save_schedule`, new attributes `schedule_enabled`, `schedule_next`, `schedule_next_temperature` (not recorded). Missed switching points are not caught up.
 - **Rückblick**: The room name in Räume PRO and in the Zeitraffer opens the last 48 hours of the room with current temperature, target and valve opening.
 - **Colors in the Zeitraffer**: A card is pink while a valve is open and light blue while the valves are closed and the room is cooling down.
 - **Output sensors**: One sensor per room output (`sensor.controme_<room>_output_<key>`, disabled by default), used for the valve history of the time-lapse.
@@ -15,7 +16,7 @@
 ### Notes
 - The allowlist of the panel **only protects the write path of the panel**. It does not protect against `climate.set_temperature`, `controme.*` services, automations, the developer tools or other cards, and it is no user permission system.
 - Writing only happens through the new WebSocket command, which checks the registry entry, the loaded config entry, the allowlist and that the room is available on the server and then calls `controme.set_temporary_temperature` for exactly one entity. The allowlist stores entity registry IDs; read-only users get "Unauthorized".
-- Elements without data are left out: no schedule values, weather, scenes or calendar. On relay systems the outputs are only 0/1.
+- Elements without data are left out: no values of the Controme heating programs, weather, scenes or calendar. On relay systems the outputs are only 0/1.
 - Purely additive: existing entity IDs, unique IDs and values are unchanged, the snapshot test of the IDs still passes.
 
 ### Under the Hood

@@ -291,6 +291,45 @@ def async_call_later(hass, delay, action):
 UNLOADED_ENTRIES = set()
 
 
+# Calls of event.async_track_time_change: dicts with action, kwargs and cancelled flag
+TIME_CHANGE = []
+
+
+def async_track_time_change(hass, action, **kwargs):
+    """Record the listener; the returned function cancels it like in HA."""
+    call = {"action": action, "kwargs": kwargs, "cancelled": False}
+    TIME_CHANGE.append(call)
+
+    def cancel():
+        call["cancelled"] = True
+
+    return cancel
+
+
+class Store:
+    """Like helpers.storage.Store: one dict per key, kept in STORES across instances."""
+
+    def __init__(self, hass, version, key):
+        self.version, self.key = version, key
+
+    async def async_load(self):
+        return STORES.get(self.key)
+
+    async def async_save(self, data):
+        import copy
+        STORES[self.key] = copy.deepcopy(data)
+
+
+STORES = {}
+
+
+def cv_boolean(value):
+    """Like config_validation.boolean for the values the panel sends."""
+    if isinstance(value, bool):
+        return value
+    raise Invalid("invalid boolean")
+
+
 def async_get_config_entry(hass, domain, entry_id):
     """Like HA 2026.9.1: translated ServiceValidationError for a missing/unloaded entry."""
     if entry_id in UNLOADED_ENTRIES:
@@ -308,7 +347,7 @@ _MODULES = [
     "homeassistant.helpers.device_registry", "homeassistant.helpers.selector",
     "homeassistant.helpers.config_validation", "homeassistant.helpers.entity",
     "homeassistant.helpers.event", "homeassistant.helpers.service",
-    "homeassistant.helpers.restore_state",
+    "homeassistant.helpers.restore_state", "homeassistant.helpers.storage",
     "homeassistant.helpers.entity_registry", "homeassistant.components.websocket_api",
     "homeassistant.components.frontend", "homeassistant.components.panel_custom",
     "homeassistant.components.http",
@@ -336,6 +375,11 @@ def install(time_zone):
     modules["homeassistant.components.climate"].ClimateEntityFeature = ClimateEntityFeature
     modules["homeassistant.helpers.service"].async_get_config_entry = async_get_config_entry
     modules["homeassistant.helpers.event"].async_call_later = async_call_later
+    modules["homeassistant.helpers.event"].async_track_time_change = async_track_time_change
+    modules["homeassistant.helpers.storage"].Store = Store
+    modules["homeassistant.helpers.config_validation"].boolean = cv_boolean
+    modules["homeassistant.util.dt"].now = lambda: datetime.now(time_zone)
+    modules["homeassistant.util.dt"].as_local = lambda value: value.astimezone(time_zone)
     modules["homeassistant.components.climate"].DOMAIN = "climate"
     modules["homeassistant.helpers.update_coordinator"].CoordinatorEntity = CoordinatorEntity
     modules["homeassistant.helpers.restore_state"].RestoreEntity = RestoreEntity

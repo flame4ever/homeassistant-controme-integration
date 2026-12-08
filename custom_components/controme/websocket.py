@@ -3,6 +3,8 @@
 The panel never calls a service itself. A write is checked here against the allowlist
 of the config entry (empty by default, so everything is read only) and only then runs
 one service for exactly one entity: a temporary temperature, its end, or keeping it.
+Saving the weekly schedule of a room passes the same check; the schedule itself
+switches only rooms that are still on the allowlist at the switching time.
 This protects the write paths of the panel only, it is no user permission system.
 """
 import logging
@@ -24,6 +26,7 @@ from .const import (
     SERVICE_RESET_TEMPORARY_TEMPERATURE,
     SERVICE_SET_TEMPORARY_TEMPERATURE,
 )
+from .schedule import validate_days
 from .services import validate_duration, validate_temperature
 
 _LOGGER = logging.getLogger(__name__)
@@ -33,7 +36,7 @@ CLIMATE_DOMAIN = "climate"
 # It is only compared with the current state, never sent as it is.
 
 
-def _allowed_entities(hass: HomeAssistant, entry: ConfigEntry) -> list[str]:
+def allowed_entities(hass: HomeAssistant, entry: ConfigEntry) -> list[str]:
     """Return the current entity IDs of the allowlist, only its own Controme climate entities.
 
     The option stores entity registry IDs, so a later entity with a reused entity ID is not
@@ -51,6 +54,10 @@ def _allowed_entities(hass: HomeAssistant, entry: ConfigEntry) -> list[str]:
         ):
             allowed.append(registered.entity_id)
     return allowed
+
+
+# Earlier name, kept for the tests and other callers
+_allowed_entities = allowed_entities
 
 
 @callback
@@ -128,8 +135,7 @@ async def websocket_panel_reset_temporary_temperature(
     entity_id = msg[ATTR_ENTITY_ID]
     _check_panel_write(hass, entity_id)
     attributes = hass.states.get(entity_id).attributes
-    permanent = attributes.get("permanent_target_temperature")
-    if msg[ATTR_TEMPERATURE] != (attributes.get("raise_previous_target") if permanent is None else permanent):
+    if msg[ATTR_TEMPERATURE] != reset_target(attributes):
         _LOGGER.debug("Panel write refused, the value changed since the confirmation: %s", entity_id)
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key="panel_value_changed")
     await hass.services.async_call(
@@ -172,6 +178,58 @@ async def websocket_panel_keep_temporary_temperature(
     connection.send_result(msg["id"])
 
 
+def reset_target(attributes) -> Any:
+    """Return the value the reset sends: a remembered switching point, the permanent target
+    reported by Controme, or the value before the raise (same order as the climate entity)."""
+    for key in ("schedule_return_target", "permanent_target_temperature"):
+        if attributes.get(key) is not None:
+            return attributes[key]
+    return attributes.get("raise_previous_target")
+
+
+def _strict_bool(value: Any) -> bool:
+    """Only true or false, no strings or numbers."""
+    if not isinstance(value, bool):
+        raise vol.Invalid("enabled must be true or false")
+    return value
+
+
+def _schedule_manager(hass: HomeAssistant, entry: ConfigEntry):
+    return getattr(getattr(entry, "runtime_data", None), "schedule_manager", None)
+
+
+@callback
+@websocket_api.websocket_command({vol.Required("type"): "controme/panel/schedules"})
+def websocket_panel_schedules(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
+    """Send the schedules of all rooms by entity ID (switching points only, nothing else)."""
+    schedules: dict[str, Any] = {}
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        manager = _schedule_manager(hass, entry) if entry.state is ConfigEntryState.LOADED else None
+        if manager is not None:
+            schedules.update(manager.entity_schedules())
+    connection.send_result(msg["id"], {"schedules": schedules})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "controme/panel/save_schedule",
+    vol.Required(ATTR_ENTITY_ID): cv.entity_id,
+    vol.Required("enabled"): _strict_bool,
+    vol.Required("days"): validate_days,
+})
+@websocket_api.async_response
+async def websocket_panel_save_schedule(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
+    """Store the weekly schedule of one allowed room, nothing is sent to Controme here."""
+    entity_id = msg[ATTR_ENTITY_ID]
+    _check_panel_write(hass, entity_id)
+    registered = er.async_get(hass).async_get(entity_id)
+    entry = hass.config_entries.async_get_entry(registered.config_entry_id)
+    manager = _schedule_manager(hass, entry)
+    if manager is None:
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="panel_entry_not_loaded")
+    await manager.async_save_room(registered.unique_id, msg["enabled"], msg["days"])
+    connection.send_result(msg["id"])
+
+
 @callback
 def async_setup_websocket(hass: HomeAssistant) -> None:
     """Register the WebSocket commands of the panel (once, independent of config entries)."""
@@ -179,3 +237,5 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, websocket_panel_set_temporary_temperature)
     websocket_api.async_register_command(hass, websocket_panel_reset_temporary_temperature)
     websocket_api.async_register_command(hass, websocket_panel_keep_temporary_temperature)
+    websocket_api.async_register_command(hass, websocket_panel_schedules)
+    websocket_api.async_register_command(hass, websocket_panel_save_schedule)

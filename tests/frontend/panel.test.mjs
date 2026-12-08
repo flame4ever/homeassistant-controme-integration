@@ -35,6 +35,14 @@ import {
   scalePercent,
   sidebarHidden,
   sliderRange,
+  SCHEDULE_COPY_TARGETS,
+  copyDay,
+  emptyWeek,
+  newPoint,
+  normalizeSchedule,
+  scheduleNext,
+  scheduleProblem,
+  zonedParts,
   stateNumber,
   statisticsToSlots,
   toNumber,
@@ -508,7 +516,10 @@ test("static check of the panel file", () => {
   assert.ok(!/fetch\(|XMLHttpRequest|new WebSocket/.test(source), "only hass.callWS");
   assert.ok(!/NOVA|FloorCore|\bHey\b/i.test(source), "no foreign product names");
   const writes = [...source.matchAll(/controme\/panel\/[a-z_]+/g)].map((match) => match[0]);
-  assert.ok(writes.every((type) => ["controme/panel/config", "controme/panel/set_temporary_temperature"].includes(type)));
+  assert.ok(writes.every((type) => [
+    "controme/panel/config", "controme/panel/set_temporary_temperature",
+    "controme/panel/schedules", "controme/panel/save_schedule",
+  ].includes(type)));
   assert.ok(source.includes("mode") && !/addEventListener\("wheel"/.test(source), "the mouse wheel does nothing");
 });
 
@@ -610,4 +621,113 @@ test("the review uses 48 hours of slots and axis labels every 12 hours", () => {
   assert.equal(meanPerFrame([slots], REVIEW_SLOTS + 1).length, REVIEW_SLOTS + 1);
   const ticks = axisTicks(start, () => "D", (date) => String(date.getHours()), REVIEW_SLOTS, 12);
   assert.deepEqual(ticks.map((tick) => tick.label), ["D", "12", "D", "12"]);
+});
+
+test("schedule: a week has seven days, broken data becomes an empty active week", () => {
+  assert.deepEqual(emptyWeek(), [[], [], [], [], [], [], []]);
+  assert.deepEqual(normalizeSchedule(null), { enabled: true, days: emptyWeek() });
+  assert.deepEqual(normalizeSchedule({ enabled: false, days: [[]] }), { enabled: false, days: emptyWeek() });
+  const raw = { enabled: true, days: [[{ time: "06:00", temperature: 21 }], [], [], [], [], [], []] };
+  const copy = normalizeSchedule(raw);
+  assert.deepEqual(copy, raw);
+  copy.days[0][0].temperature = 18;
+  assert.equal(raw.days[0][0].temperature, 21, "the editor never changes the data of the integration");
+});
+
+test("schedule: only valid weeks can be saved", () => {
+  const week = (day) => [day, [], [], [], [], [], []];
+  assert.equal(scheduleProblem(week([{ time: "06:00", temperature: 21 }, { time: "22:00", temperature: 18 }])), null);
+  assert.equal(scheduleProblem(week([{ time: "", temperature: 21 }])), "time");
+  assert.equal(scheduleProblem(week([{ time: "24:00", temperature: 21 }])), "time");
+  assert.equal(scheduleProblem(week([{ time: "06:00", temperature: 21.3 }])), "temperature");
+  assert.equal(scheduleProblem(week([{ time: "06:00", temperature: 31 }])), "temperature");
+  assert.equal(scheduleProblem(week([{ time: "06:00", temperature: Number.NaN }])), "temperature");
+  assert.equal(scheduleProblem(week([{ time: "06:00", temperature: 21 }, { time: "06:00", temperature: 18 }])), "duplicate");
+  const many = Array.from({ length: 13 }, (_v, hour) => ({ time: `${String(hour).padStart(2, "0")}:00`, temperature: 20 }));
+  assert.equal(scheduleProblem(week(many)), "count");
+});
+
+test("schedule: a new point comes an hour later on a free time, on the grid", () => {
+  assert.deepEqual(newPoint([], 21.3), { time: "06:00", temperature: 21.5 });
+  assert.deepEqual(newPoint([{ time: "06:00", temperature: 21 }], 19), { time: "07:00", temperature: 19 });
+  assert.deepEqual(newPoint([{ time: "23:30", temperature: 21 }], null), { time: "00:00", temperature: 20 });
+  const full = Array.from({ length: 24 }, (_v, hour) => ({ time: `${String(hour).padStart(2, "0")}:00`, temperature: 20 }));
+  assert.equal(newPoint(full, 20), null);
+});
+
+test("schedule: copying a day fills the target days with copies", () => {
+  const days = [[{ time: "06:00", temperature: 21 }], [], [], [], [], [{ time: "08:00", temperature: 20 }], []];
+  const copied = copyDay(days, 0, SCHEDULE_COPY_TARGETS.workdays);
+  assert.deepEqual(copied.slice(0, 5).map((day) => day.length), [1, 1, 1, 1, 1]);
+  assert.deepEqual(copied[5], [{ time: "08:00", temperature: 20 }], "the weekend stays");
+  copied[1][0].temperature = 18;
+  assert.equal(copied[0][0].temperature, 21, "no shared objects");
+  assert.deepEqual(SCHEDULE_COPY_TARGETS.all, [0, 1, 2, 3, 4, 5, 6]);
+});
+
+test("schedule: the next switching point only for an active schedule", () => {
+  const room = { scheduleEnabled: true, scheduleNext: "2026-12-08T22:00:00+01:00", scheduleNextTemperature: 18 };
+  assert.deepEqual(scheduleNext(room), { at: Date.parse("2026-12-08T22:00:00+01:00"), temperature: 18 });
+  assert.equal(scheduleNext({ ...room, scheduleEnabled: false }), null);
+  assert.equal(scheduleNext({ ...room, scheduleNext: null }), null);
+  assert.equal(scheduleNext({ ...room, scheduleNextTemperature: null }), null);
+});
+
+test("schedule: rooms read the schedule attributes, a remembered value wins for the reset", () => {
+  const hass = {
+    entities: { "climate.a": { entity_id: "climate.a", platform: "controme", device_id: "d1" } },
+    devices: { d1: { name: "A" } },
+    states: {
+      "climate.a": {
+        state: "heat",
+        attributes: {
+          temperature: 22.5, raise_until: "2026-12-08T12:00:00+00:00", raise_previous_target: 21,
+          schedule_enabled: true, schedule_next: "2026-12-08T22:00:00+01:00", schedule_next_temperature: 18,
+          schedule_return_target: 18,
+        },
+      },
+    },
+  };
+  const [room] = collectRooms(hass);
+  assert.deepEqual([room.returnTarget, room.scheduleEnabled, room.hasSchedule, room.scheduleNextTemperature], [18, true, true, 18]);
+  assert.equal(room.permanentTarget, 21, "what a raise starts from stays the same");
+  delete hass.states["climate.a"].attributes.schedule_enabled;
+  delete hass.states["climate.a"].attributes.schedule_return_target;
+  const [plain] = collectRooms(hass);
+  assert.deepEqual([plain.returnTarget, plain.hasSchedule, plain.scheduleEnabled], [null, false, false]);
+  const source = readFileSync(SOURCE_URL, "utf8");
+  assert.ok(source.includes('action === "reset" ? room.returnTarget ?? room.permanentTarget : room.target'));
+});
+
+test("schedule: the editor saves only with its button and stores nothing on the way", () => {
+  const source = readFileSync(SOURCE_URL, "utf8");
+  assert.equal(source.split('type: "controme/panel/save_schedule"').length - 1, 1);
+  const save = source.slice(source.indexOf("  async _saveSchedule()"), source.indexOf("  _scheduleDialog()"));
+  assert.ok(save.includes("controme/panel/save_schedule") && save.includes("scheduleProblem("));
+  assert.equal(source.split("_saveSchedule(").length - 1, 2, "defined once and called once");
+  assert.ok(source.includes('case "schedule-save":'));
+  const edit = source.slice(source.indexOf("  _editSchedule(change)"), source.indexOf("  async _saveSchedule()"));
+  assert.ok(!edit.includes("callWS"), "editing never sends");
+  // The editor is only offered for released rooms
+  const open = source.slice(source.indexOf("  async _openSchedule(entityId)"), source.indexOf("  _closeSchedule()"));
+  assert.ok(open.includes("this._writeEntities.has(entityId)"));
+});
+
+test("schedule: times in the time zone of Home Assistant, not of the browser", () => {
+  // Monday 7 December 2026, 23:30 UTC is already Tuesday 00:30 in Berlin
+  const at = Date.parse("2026-12-07T23:30:00Z");
+  assert.deepEqual(zonedParts(at, "Europe/Berlin"), { weekday: 1, date: "2026-12-08", time: "00:30" });
+  assert.deepEqual(zonedParts(at, "UTC"), { weekday: 0, date: "2026-12-07", time: "23:30" });
+  assert.equal(zonedParts(at, "Not/AZone").time.length, 5, "an unknown zone falls back to the browser");
+});
+
+test("schedule: after a failed load nothing can be edited or saved", () => {
+  const source = readFileSync(SOURCE_URL, "utf8");
+  const open = source.slice(source.indexOf("  async _openSchedule(entityId)"), source.indexOf("  _closeSchedule()"));
+  assert.ok(open.includes('phase: "loadError"'));
+  for (const name of ["  _editSchedule(change)", "  async _saveSchedule()"]) {
+    const body = source.slice(source.indexOf(name), source.indexOf("\n  }\n", source.indexOf(name)));
+    assert.ok(body.includes('"loadError"'), name);
+  }
+  assert.ok(source.includes('const locked = ["loading", "saving", "loadError"].includes(schedule.phase);'));
 });

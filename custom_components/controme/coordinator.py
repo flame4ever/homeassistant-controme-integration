@@ -52,6 +52,8 @@ class ContromeDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
         # Icon names from /rooms/ by (floor ID, room ID), empty until they were read once
         self.room_icons: dict = {}
         self._room_icons_read_at: float | None = None
+        # Weekly schedules of the rooms (schedule.ScheduleManager), set in async_setup_entry
+        self.schedule_manager = None
 
     async def _async_update_data(self) -> Dict[str, Any]:
         """Fetch data from Controme API."""

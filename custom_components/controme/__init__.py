@@ -10,8 +10,9 @@ from .api import SHORT_REQUEST_TIMEOUT, async_get_json, info_read_url
 from .const import DOMAIN, CONF_HAUS_ID, CONF_API_URL
 from .helpers import hub_versions
 from .panel import async_remove_panel, async_setup_panel
+from .schedule import ScheduleManager
 from .services import async_setup_services
-from .websocket import async_setup_websocket
+from .websocket import allowed_entities, async_setup_websocket
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -53,11 +54,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ContromeConfigEntry) -> 
 
     entry.runtime_data = coordinator
 
+    # Before the platforms, so the climate entities find the schedules of their rooms
+    schedules = ScheduleManager(
+        hass, entry.entry_id, lambda entity_id: entity_id in allowed_entities(hass, entry)
+    )
+    await schedules.async_load()
+    coordinator.schedule_manager = schedules
+    entry.async_on_unload(schedules.async_stop)
+
     # Reload the entry when the options (stale sensor threshold) change
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await async_setup_panel(hass)
+    schedules.async_start()
     return True
 
 async def async_get_hub_versions(hass: HomeAssistant, base_url: str, house_id: str) -> dict[str, str]:

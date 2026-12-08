@@ -37,6 +37,7 @@ const WINDOW_START = NOW - SLOTS * SLOT_MS;
 const REFERENCE_SLOT = 142;
 
 window.__panelCalls = [];
+window.__schedules = {};
 const forbidden = (name) => () => {
   window.__panelCalls.push({ forbidden: name });
   throw new Error(`${name} is not available in the preview`);
@@ -235,6 +236,30 @@ const hass = {
           [message.entity_id]: { ...old, attributes: {
             ...rest,
             temperature: message.type.includes("reset") ? previous : rest.temperature,
+          } },
+        };
+        panel.hass = { ...hass };
+        return null;
+      }
+      case "controme/panel/schedules":
+        return { schedules: window.__schedules };
+      case "controme/panel/save_schedule": {
+        if (params.get("save") === "error") {
+          throw { code: "home_assistant_error", message: "Mock: refused", translation_domain: "controme", translation_key: "panel_write_not_allowed" };
+        }
+        window.__schedules[message.entity_id] = { enabled: message.enabled, days: message.days };
+        // Like the integration: the next switching point shows up in the attributes
+        const next = message.days.flat()[0];
+        const old = hass.states[message.entity_id];
+        hass.states = {
+          ...hass.states,
+          [message.entity_id]: { ...old, attributes: {
+            ...old.attributes,
+            schedule_enabled: message.enabled,
+            ...(message.enabled && next ? {
+              schedule_next: new Date(Date.now() + 3 * 3600000).toISOString(),
+              schedule_next_temperature: next.temperature,
+            } : { schedule_next: undefined, schedule_next_temperature: undefined }),
           } },
         };
         panel.hass = { ...hass };

@@ -354,6 +354,92 @@ export function axisTicks(windowStart, formatDay, formatHour, slots = SLOTS, eve
   return ticks;
 }
 
+// Weekly schedule: seven days, Monday first, at most this many switching points a day
+export const SCHEDULE_DAYS = 7;
+export const SCHEDULE_MAX_POINTS = 12;
+export const SCHEDULE_MIN_TEMP = 5;
+export const SCHEDULE_MAX_TEMP = 30;
+const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
+// Indexes of the days the copy buttons fill
+export const SCHEDULE_COPY_TARGETS = { workdays: [0, 1, 2, 3, 4], weekend: [5, 6], all: [0, 1, 2, 3, 4, 5, 6] };
+
+/** A week without switching points. */
+export function emptyWeek() {
+  return Array.from({ length: SCHEDULE_DAYS }, () => []);
+}
+
+/** A copy of a schedule from the integration, a missing or broken one is an empty, active week. */
+export function normalizeSchedule(raw) {
+  const days = Array.isArray(raw?.days) && raw.days.length === SCHEDULE_DAYS
+    ? raw.days.map((day) => (Array.isArray(day) ? day.map((point) => ({ time: String(point?.time ?? ""), temperature: Number(point?.temperature) })) : []))
+    : emptyWeek();
+  return { enabled: raw ? raw.enabled !== false : true, days };
+}
+
+/** Why a week cannot be saved: "time", "temperature", "duplicate" or "count"; null if it can. */
+export function scheduleProblem(days) {
+  for (const day of days) {
+    if (day.length > SCHEDULE_MAX_POINTS) return "count";
+    const times = new Set();
+    for (const point of day) {
+      if (!TIME_PATTERN.test(point.time)) return "time";
+      const temperature = point.temperature;
+      if (!isNumber(temperature) || temperature < SCHEDULE_MIN_TEMP || temperature > SCHEDULE_MAX_TEMP || (temperature / TEMP_STEP) % 1) {
+        return "temperature";
+      }
+      if (times.has(point.time)) return "duplicate";
+      times.add(point.time);
+    }
+  }
+  return null;
+}
+
+/** A new switching point for a day: an hour after the last one, or the first free full hour. */
+export function newPoint(day, temperature) {
+  const taken = new Set(day.map((point) => point.time));
+  const pad = (value) => String(value).padStart(2, "0");
+  const last = day.length ? Number(day[day.length - 1].time.slice(0, 2)) : 5;
+  const start = Number.isInteger(last) ? last + 1 : 6;
+  for (let offset = 0; offset < 24; offset += 1) {
+    const time = `${pad((start + offset) % 24)}:00`;
+    if (!taken.has(time)) {
+      const value = isNumber(temperature) ? clampToStep(temperature, SCHEDULE_MIN_TEMP, SCHEDULE_MAX_TEMP) : 20;
+      return { time, temperature: value };
+    }
+  }
+  return null;
+}
+
+/** The week with the points of one day copied to the target days (copies, not shared objects). */
+export function copyDay(days, from, targets) {
+  return days.map((day, index) => (index !== from && targets.includes(index) ? days[from].map((point) => ({ ...point })) : day));
+}
+
+/** The next switching point reported by the integration, null without an active schedule. */
+export function scheduleNext(room) {
+  if (!room.scheduleEnabled || typeof room.scheduleNext !== "string" || !isNumber(room.scheduleNextTemperature)) return null;
+  const at = Date.parse(room.scheduleNext);
+  return Number.isFinite(at) ? { at, temperature: room.scheduleNextTemperature } : null;
+}
+
+/**
+ * Weekday (0 = Monday), date and time of a moment in the time zone of Home Assistant, which
+ * the schedule uses; the browser may be in another time zone. Falls back to the browser's.
+ */
+export function zonedParts(at, timeZone) {
+  const options = { weekday: "short", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+  let format;
+  try {
+    format = new Intl.DateTimeFormat("en-US", { ...options, timeZone: timeZone || undefined });
+  } catch (_err) {
+    format = new Intl.DateTimeFormat("en-US", options);
+  }
+  const parts = Object.fromEntries(format.formatToParts(new Date(at)).map((part) => [part.type, part.value]));
+  const weekday = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(parts.weekday);
+  const hour = parts.hour === "24" ? "00" : parts.hour;
+  return { weekday, date: `${parts.year}-${parts.month}-${parts.day}`, time: `${hour}:${parts.minute}` };
+}
+
 const UNUSABLE = new Set(["unavailable", "unknown"]);
 
 /** The number of an entity state, null if it is unavailable or none. */
@@ -389,6 +475,12 @@ export function collectRooms(hass) {
       temporaryMode: typeof attributes.temporary_mode === "boolean" ? attributes.temporary_mode : raiseUntil ? true : null,
       temporaryUntil: attributes.temporary_until ?? raiseUntil,
       permanentTarget: toNumber(attributes.permanent_target_temperature) ?? raisePrevious,
+      // A switching point that came during a temporary value, the value a reset returns to
+      returnTarget: toNumber(attributes.schedule_return_target),
+      scheduleEnabled: attributes.schedule_enabled === true,
+      hasSchedule: typeof attributes.schedule_enabled === "boolean",
+      scheduleNext: typeof attributes.schedule_next === "string" ? attributes.schedule_next : null,
+      scheduleNextTemperature: toNumber(attributes.schedule_next_temperature),
       maxTemp: toNumber(attributes.max_temp),
       floorId: attributes.floor_id ?? null,
       floorIndex: toNumber(attributes.floor_index),
@@ -512,6 +604,35 @@ const TEXTS = {
     valve: "Ventil",
     legendHeating: "Ventil offen",
     legendCooling: "Kühlt ab",
+    schedule: "Zeitprogramm",
+    scheduleOpen: "Zeitprogramm bearbeiten",
+    scheduleTitle: (room) => `Zeitprogramm · ${room}`,
+    scheduleNext: (temperature, time) => `${temperature} ab ${time}`,
+    scheduleNextDay: (temperature, day, time) => `${temperature} ab ${day} ${time}`,
+    scheduleOff: "Aus",
+    schedulePaused: "Pausiert, der Raum ist im Panel nicht freigegeben.",
+    scheduleActive: "Zeitprogramm aktiv",
+    scheduleEmptyDay: "Keine Schaltzeiten an diesem Tag.",
+    scheduleAdd: "Schaltzeit hinzufügen",
+    scheduleRemove: "Schaltzeit entfernen",
+    scheduleTime: "Uhrzeit",
+    scheduleTemperature: "Temperatur",
+    scheduleCopy: "Diesen Tag übernehmen für",
+    scheduleCopyTargets: { workdays: "Mo–Fr", weekend: "Sa–So", all: "Alle Tage" },
+    scheduleSave: "Speichern",
+    scheduleClose: "Schließen",
+    scheduleLoading: "Zeitprogramm wird geladen …",
+    scheduleSaving: "wird gespeichert",
+    scheduleSaveFailed: "Nicht gespeichert",
+    scheduleLoadFailed: "Das Zeitprogramm konnte nicht geladen werden, daher lässt es sich gerade nicht bearbeiten.",
+    scheduleDays: "Wochentag",
+    scheduleProblems: {
+      time: "Jede Schaltzeit braucht eine Uhrzeit.",
+      temperature: "Temperaturen von 5 bis 30 °C in Schritten von 0,5.",
+      duplicate: "Eine Uhrzeit darf pro Tag nur einmal vorkommen.",
+      count: "Höchstens 12 Schaltzeiten pro Tag.",
+    },
+    scheduleHint: "Zu jeder Schaltzeit wird die Solltemperatur dauerhaft gesetzt. Läuft gerade „Kurz wärmer“, gilt der neue Wert danach. Schaltzeiten während eines Neustarts von Home Assistant werden nicht nachgeholt. Ein Zeitprogramm in Controme für diesen Raum bitte abschalten.",
   },
   en: {
     rooms: "Rooms",
@@ -584,6 +705,35 @@ const TEXTS = {
     valve: "Valve",
     legendHeating: "Valve open",
     legendCooling: "Cooling down",
+    schedule: "Schedule",
+    scheduleOpen: "Edit schedule",
+    scheduleTitle: (room) => `Schedule · ${room}`,
+    scheduleNext: (temperature, time) => `${temperature} from ${time}`,
+    scheduleNextDay: (temperature, day, time) => `${temperature} from ${day} ${time}`,
+    scheduleOff: "Off",
+    schedulePaused: "Paused, the room is not released for the panel.",
+    scheduleActive: "Schedule active",
+    scheduleEmptyDay: "No switching points on this day.",
+    scheduleAdd: "Add switching point",
+    scheduleRemove: "Remove switching point",
+    scheduleTime: "Time",
+    scheduleTemperature: "Temperature",
+    scheduleCopy: "Use this day for",
+    scheduleCopyTargets: { workdays: "Mon–Fri", weekend: "Sat–Sun", all: "All days" },
+    scheduleSave: "Save",
+    scheduleClose: "Close",
+    scheduleLoading: "Loading schedule …",
+    scheduleSaving: "saving",
+    scheduleSaveFailed: "Not saved",
+    scheduleLoadFailed: "The schedule could not be loaded, so it cannot be edited right now.",
+    scheduleDays: "Day of the week",
+    scheduleProblems: {
+      time: "Every switching point needs a time.",
+      temperature: "Temperatures from 5 to 30 °C in steps of 0.5.",
+      duplicate: "A time may appear only once per day.",
+      count: "At most 12 switching points per day.",
+    },
+    scheduleHint: "At every switching point the target temperature is set permanently. While \"Briefly warmer\" runs, the new value applies afterwards. Switching points during a restart of Home Assistant are not caught up. Please switch off a schedule in Controme for this room.",
   },
 };
 
@@ -611,6 +761,9 @@ const ICON_PATHS = {
   shoe: "M2 15C2 15 2 12 4 12C4.68 12 5.46 11.95 6.28 11.82C7.2 12.54 8.5 13 10 13H10.25L8.56 11.29C8.91 11.18 9.25 11.05 9.59 10.91L11.5 12.82C11.89 12.74 12.25 12.63 12.58 12.5L10.55 10.45C10.85 10.28 11.14 10.11 11.43 9.91L13.5 12C13.8 11.79 14.04 11.56 14.25 11.32L12.22 9.29C12.46 9.07 12.7 8.83 12.92 8.58L14.79 10.45C14.91 10.14 15 9.83 15 9.5C15 8.65 14.55 7.89 13.84 7.28C13.89 7.19 13.95 7.1 14 7L15.53 6.23C16.38 7.17 18.14 7.84 20.25 7.97L20.3 8H21C21 8 22 9 22 12.5C22 13.07 22 13.57 21.96 14H19C17.9 14 16.58 14.26 15.3 14.5C14.12 14.76 12.9 15 12 15H2M21 17C21 17 21.58 17 21.86 15H19C17 15 14 16 12 16H2.28C2.62 16.6 3.26 17 4 17H21Z",
   brick: "M19 6V5A2 2 0 0 0 17 3H15A2 2 0 0 0 13 5V6H11V5A2 2 0 0 0 9 3H7A2 2 0 0 0 5 5V6H3V20H21V6Z",
   dots: "M16,12A2,2 0 0,1 18,10A2,2 0 0,1 20,12A2,2 0 0,1 18,14A2,2 0 0,1 16,12M10,12A2,2 0 0,1 12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14A2,2 0 0,1 10,12M4,12A2,2 0 0,1 6,10A2,2 0 0,1 8,12A2,2 0 0,1 6,14A2,2 0 0,1 4,12Z",
+  clock: "M12,20A8,8 0 0,0 20,12A8,8 0 0,0 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20M12,2A10,10 0 0,1 22,12A10,10 0 0,1 12,22C6.47,22 2,17.5 2,12A10,10 0 0,1 12,2M12.5,7V12.25L17,14.92L16.25,16.15L11,13V7H12.5Z",
+  plus: "M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z",
+  delete: "M19,4H15.5L14.5,3H9.5L8.5,4H5V6H19M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19Z",
   homeThermometer: "M19 8C20.11 8 21 8.9 21 10V16.76C21.61 17.31 22 18.11 22 19C22 20.66 20.66 22 19 22C17.34 22 16 20.66 16 19C16 18.11 16.39 17.31 17 16.76V10C17 8.9 17.9 8 19 8M19 9C18.45 9 18 9.45 18 10V11H20V10C20 9.45 19.55 9 19 9M5 20V12H2L12 3L16.4 6.96C15.54 7.69 15 8.78 15 10V16C14.37 16.83 14 17.87 14 19L14.1 20H5Z",
 };
 
@@ -1095,6 +1248,94 @@ const ROOMS_CSS = `
 .confirm-yes { background: var(--accent-dark); color: #ffffff; }
 .confirm-no { border: 1px solid var(--line); color: var(--text-2); }
 .is-editing { color: var(--accent-text); }
+.schedule-row { display: flex; align-items: center; gap: 8px; margin-top: 22px; color: var(--text-2); font-size: 13px; }
+.schedule-row .schedule-icon { flex: 0 0 18px; width: 18px; height: 18px; color: var(--text-3); }
+.schedule-text { flex: 1 1 auto; min-width: 0; }
+.schedule-text strong { color: var(--text); font-weight: 600; }
+.schedule-open {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  color: var(--accent-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.schedule-open:hover { background: var(--nav-active-bg); }
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.4);
+}
+.dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100%);
+  max-height: 100%;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 12px 32px var(--shadow);
+  overflow: hidden;
+}
+.dialog-head { display: flex; align-items: center; gap: 8px; padding: 14px 10px 14px 20px; border-bottom: 1px solid var(--line); }
+.dialog-title { flex: 1 1 auto; min-width: 0; font-size: 17px; font-weight: 600; color: var(--nav); overflow-wrap: anywhere; }
+.dialog-close { flex: 0 0 44px; width: 44px; height: 44px; padding: 11px; color: var(--text-2); border-radius: 8px; }
+.dialog-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px 20px; }
+.dialog-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--line); }
+.dialog-foot button { min-height: 40px; padding: 0 18px; border-radius: 8px; font-weight: 600; }
+.schedule-enabled { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 600; cursor: pointer; }
+.schedule-enabled input { width: 20px; height: 20px; accent-color: var(--accent-dark); }
+.day-tabs { display: flex; gap: 4px; margin-top: 10px; }
+.day-tabs button {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text-2);
+  font-weight: 600;
+}
+.day-tabs button[aria-pressed="true"] { border-color: var(--accent); background: var(--nav-active-bg); color: var(--accent-text); }
+.day-tabs button .day-count { display: block; font-size: 11px; font-weight: 400; color: var(--text-3); }
+.points { margin-top: 14px; }
+.point { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line-soft); }
+.point input, .point select {
+  min-height: 40px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.point input { flex: 1 1 auto; min-width: 0; }
+.point select { flex: 0 0 110px; }
+.point-remove { flex: 0 0 44px; width: 44px; height: 44px; padding: 11px; color: var(--text-2); border-radius: 8px; }
+.points-empty { padding: 12px 0; color: var(--text-2); }
+.schedule-add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  margin-top: 10px;
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.schedule-add svg { width: 20px; height: 20px; }
+.schedule-add[disabled] { opacity: 0.5; cursor: not-allowed; }
+.schedule-copy { margin-top: 16px; }
+.schedule-copy-label { font-size: 13px; font-weight: 600; color: var(--text); }
+.schedule-copy-options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.schedule-copy-options button { min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 16px; color: var(--text-2); font-size: 13px; }
+.schedule-hint { margin-top: 16px; font-size: 13px; line-height: 18px; color: var(--text-2); }
+.schedule-error { margin-top: 12px; color: var(--danger); font-weight: 600; }
+.schedule-status { margin-top: 12px; color: var(--accent-text); font-weight: 600; }
 @container (max-width: 1239px) { .room-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @container (max-width: 639px) {
   .room-grid { grid-template-columns: minmax(0, 1fr); }
@@ -1435,6 +1676,8 @@ export class ContromePanel extends Base {
     this._reviewCursor = null;
     this._editing = new Set();
     this._countdown = null;
+    // The open schedule editor: { entityId, enabled, days, day, phase, problem, message }
+    this._schedule = null;
     this.attachShadow({ mode: "open" });
     const style = document.createElement("style");
     style.textContent = STYLE;
@@ -1446,6 +1689,7 @@ export class ContromePanel extends Base {
     this._globalKey = (event) => this._onGlobalKey(event);
     this.shadowRoot.addEventListener("click", (event) => this._onClick(event));
     this.shadowRoot.addEventListener("keydown", (event) => this._onKeyDown(event));
+    this.shadowRoot.addEventListener("change", (event) => this._onChange(event));
     this.shadowRoot.addEventListener("pointerdown", (event) => this._onPointerDown(event));
     this.shadowRoot.addEventListener("pointermove", (event) => this._onPointerMove(event));
     this.shadowRoot.addEventListener("pointerup", (event) => this._onPointerUp(event));
@@ -1663,6 +1907,7 @@ export class ContromePanel extends Base {
     this._syncPending();
     this._template.innerHTML = this._renderApp();
     morph(this._app, this._template.content.firstElementChild);
+    this._syncScheduleInputs();
     this._syncCountdown();
   }
 
@@ -1739,6 +1984,7 @@ export class ContromePanel extends Base {
         <nav class="tabs" aria-label="Controme">${tabs}</nav>
         <main class="main">${this._renderView(view)}</main>
       </div>
+      ${this._scheduleDialog()}
     </div>`;
   }
 
@@ -1820,6 +2066,30 @@ export class ContromePanel extends Base {
       case "play":
         this._togglePlayback();
         break;
+      case "schedule-open":
+        this._openSchedule(target.dataset.room);
+        break;
+      case "schedule-close":
+        this._closeSchedule();
+        break;
+      case "schedule-day":
+        this._editSchedule((schedule) => ({ ...schedule, day: Number(target.dataset.day) }));
+        break;
+      case "schedule-add":
+        this._addSchedulePoint();
+        break;
+      case "schedule-remove":
+        this._editSchedule((schedule) => ({
+          ...schedule,
+          days: schedule.days.map((day, index) => (index === schedule.day ? day.filter((_point, position) => position !== Number(target.dataset.index)) : day)),
+        }));
+        break;
+      case "schedule-copy":
+        this._editSchedule((schedule) => ({ ...schedule, days: copyDay(schedule.days, schedule.day, SCHEDULE_COPY_TARGETS[target.dataset.target] ?? []) }));
+        break;
+      case "schedule-save":
+        this._saveSchedule();
+        break;
       default:
         break;
     }
@@ -1843,7 +2113,7 @@ export class ContromePanel extends Base {
   _askRaise(entityId, action) {
     const room = this._roomOf(entityId);
     if (!room) return;
-    this._dispatchWrite(entityId, { type: "ask", action, value: action === "reset" ? room.permanentTarget : room.target });
+    this._dispatchWrite(entityId, { type: "ask", action, value: action === "reset" ? room.returnTarget ?? room.permanentTarget : room.target });
     this._render();
     this._revealConfirm(entityId);
   }
@@ -1947,7 +2217,221 @@ export class ContromePanel extends Base {
     if (!range) return "";
     const state = this._write.get(room.climateId) ?? WRITE_IDLE;
     const shown = isNumber(state.value) ? state.value : Math.min(range.max, Math.max(range.min, room.target));
-    return `${this._sliderHtml(room, range, shown, allowed, state)}${this._afterHtml(room)}${this._belowSlider(room, range, allowed, state)}`;
+    return `${this._sliderHtml(room, range, shown, allowed, state)}${this._afterHtml(room)}${this._belowSlider(room, range, allowed, state)}${this._scheduleRow(room, allowed)}`;
+  }
+
+  _timeZone() {
+    return this._hass?.config?.time_zone;
+  }
+
+  /** Time of day in the time zone of Home Assistant, with the short weekday if it is not today. */
+  _timeText(at, sameDayText, otherDayText, temperature) {
+    const language = String(this._hass.language ?? "en");
+    const moment = zonedParts(at, this._timeZone());
+    const value = `${formatComma(temperature, 1, language)}°`;
+    if (moment.date === zonedParts(Date.now(), this._timeZone()).date) return sameDayText(value, moment.time);
+    return otherDayText(value, this._weekdayNames()[moment.weekday] ?? "", moment.time);
+  }
+
+  /** The next switching point of the room and, for released rooms, the editor. */
+  _scheduleRow(room, allowed) {
+    if (!allowed && !room.hasSchedule) return "";
+    const texts = this._texts();
+    const next = scheduleNext(room);
+    let text = "";
+    if (room.hasSchedule && !allowed) text = texts.schedulePaused;
+    else if (next) text = this._timeText(next.at, texts.scheduleNext, texts.scheduleNextDay, next.temperature);
+    else if (room.hasSchedule) text = texts.scheduleOff;
+    const button = allowed
+      ? `<button type="button" class="schedule-open" data-action="schedule-open" data-room="${escapeHtml(room.climateId)}" aria-label="${escapeHtml(`${room.name}: ${texts.scheduleOpen}`)}">${escapeHtml(texts.schedule)}</button>`
+      : "";
+    return `<div class="schedule-row">
+      ${text ? `<span class="schedule-icon">${icon("clock")}</span>` : ""}
+      <span class="schedule-text">${text ? `<strong>${escapeHtml(texts.schedule)}:</strong> ${escapeHtml(text)}` : ""}</span>
+      ${button}
+    </div>`;
+  }
+
+  /** Short weekday names, Monday first, in the language of the user. */
+  _weekdayNames() {
+    const format = new Intl.DateTimeFormat(String(this._hass.language ?? "en"), { weekday: "short" });
+    // 1 January 2024 was a Monday
+    return Array.from({ length: SCHEDULE_DAYS }, (_value, index) => format.format(new Date(2024, 0, 1 + index)).replace(".", ""));
+  }
+
+  async _openSchedule(entityId) {
+    const room = this._roomOf(entityId);
+    if (!room || !this._writeEntities.has(entityId)) return;
+    const today = zonedParts(Date.now(), this._timeZone()).weekday;
+    this._schedule = { entityId, enabled: true, days: emptyWeek(), day: today >= 0 ? today : 0, phase: "loading", problem: null, message: "" };
+    this._render();
+    let raw = null;
+    let failed = false;
+    try {
+      const answer = await this._hass.callWS({ type: "controme/panel/schedules" });
+      raw = answer?.schedules?.[entityId] ?? null;
+    } catch (err) {
+      failed = true;
+      // Without the stored week nothing may be edited or saved, it would replace that week
+      const message = errorText(err, await this._loadErrorTexts());
+      if (this._schedule?.entityId === entityId) this._schedule = { ...this._schedule, phase: "loadError", message };
+    }
+    if (this._schedule?.entityId !== entityId) return;
+    if (!failed) this._schedule = { ...this._schedule, ...normalizeSchedule(raw), phase: "edit" };
+    this._render();
+    this.shadowRoot.querySelector(".dialog-close")?.focus();
+  }
+
+  _closeSchedule() {
+    if (!this._schedule || this._schedule.phase === "saving") return;
+    const entityId = this._schedule.entityId;
+    this._schedule = null;
+    this._render();
+    [...this.shadowRoot.querySelectorAll(".schedule-open")].find((button) => button.dataset.room === entityId)?.focus();
+  }
+
+  /** Change the open editor; nothing is stored or sent before "Speichern". */
+  _editSchedule(change) {
+    if (!this._schedule || ["saving", "loading", "loadError"].includes(this._schedule.phase)) return;
+    this._schedule = { ...change(this._schedule), problem: null, phase: "edit", message: "" };
+    this._render();
+  }
+
+  _addSchedulePoint() {
+    const schedule = this._schedule;
+    if (!schedule) return;
+    const day = schedule.days[schedule.day];
+    if (day.length >= SCHEDULE_MAX_POINTS) return;
+    const point = newPoint(day, this._roomOf(schedule.entityId)?.target);
+    if (!point) return;
+    this._editSchedule((current) => ({
+      ...current,
+      days: current.days.map((points, index) => (index === current.day ? [...points, point] : points)),
+    }));
+  }
+
+  _onChange(event) {
+    const field = event.target instanceof Element ? event.target.closest("[data-field]") : null;
+    if (!field || !this._schedule) return;
+    if (field.dataset.field === "enabled") {
+      this._editSchedule((schedule) => ({ ...schedule, enabled: field.checked }));
+      return;
+    }
+    const position = Number(field.dataset.index);
+    const value = field.dataset.field === "temperature" ? Number(field.value) : field.value;
+    this._editSchedule((schedule) => ({
+      ...schedule,
+      days: schedule.days.map((day, index) => (index === schedule.day
+        ? day.map((point, place) => (place === position ? { ...point, [field.dataset.field]: value } : point))
+        : day)),
+    }));
+  }
+
+  /** Re-rendering reuses inputs for other rows, so their values follow the editor state. */
+  _syncScheduleInputs() {
+    const schedule = this._schedule;
+    if (!schedule) return;
+    const focused = this.shadowRoot.activeElement;
+    for (const element of this.shadowRoot.querySelectorAll(".point [data-field]")) {
+      if (element === focused) continue;
+      const point = schedule.days[schedule.day]?.[Number(element.dataset.index)];
+      if (!point) continue;
+      const value = element.dataset.field === "temperature" ? point.temperature.toFixed(1) : point.time;
+      if (element.value !== value) element.value = value;
+    }
+    const enabled = this.shadowRoot.querySelector('[data-field="enabled"]');
+    if (enabled && enabled.checked !== schedule.enabled) enabled.checked = schedule.enabled;
+  }
+
+  async _saveSchedule() {
+    const schedule = this._schedule;
+    if (!schedule || ["saving", "loading", "loadError"].includes(schedule.phase)) return;
+    const problem = scheduleProblem(schedule.days);
+    if (problem) {
+      this._schedule = { ...schedule, problem };
+      this._render();
+      return;
+    }
+    this._schedule = { ...schedule, phase: "saving", problem: null, message: "" };
+    this._render();
+    try {
+      await this._hass.callWS({
+        type: "controme/panel/save_schedule",
+        entity_id: schedule.entityId,
+        enabled: schedule.enabled,
+        days: schedule.days.map((day) => [...day].sort((a, b) => a.time.localeCompare(b.time))),
+      });
+      this._schedule = { ...this._schedule, phase: "edit" };
+      this._closeSchedule();
+    } catch (err) {
+      this._schedule = this._schedule && { ...this._schedule, phase: "error", message: errorText(err, await this._loadErrorTexts()) };
+      // The allowlist may have changed in the meantime
+      this._loadConfig();
+      this._render();
+    }
+  }
+
+  _scheduleDialog() {
+    const schedule = this._schedule;
+    if (!schedule) return "";
+    const texts = this._texts();
+    const room = this._roomOf(schedule.entityId);
+    const name = room?.name ?? schedule.entityId;
+    const language = String(this._hass.language ?? "en");
+    const locked = ["loading", "saving", "loadError"].includes(schedule.phase);
+    const names = this._weekdayNames();
+    let body;
+    if (schedule.phase === "loading") {
+      body = `<div class="schedule-status" role="status">${escapeHtml(texts.scheduleLoading)}</div>`;
+    } else if (schedule.phase === "loadError") {
+      body = `<div class="schedule-error" role="alert">${escapeHtml(texts.scheduleLoadFailed)}${schedule.message ? ` · ${escapeHtml(schedule.message)}` : ""}</div>`;
+    } else {
+      const day = schedule.days[schedule.day] ?? [];
+      const tabs = names.map((dayName, index) => `<button type="button" data-action="schedule-day" data-day="${index}" aria-pressed="${index === schedule.day ? "true" : "false"}">
+          ${escapeHtml(dayName)}<span class="day-count">${schedule.days[index].length || "–"}</span></button>`).join("");
+      const options = (selected) => {
+        let html = "";
+        for (let value = SCHEDULE_MIN_TEMP; value <= SCHEDULE_MAX_TEMP; value += TEMP_STEP) {
+          html += `<option value="${value.toFixed(1)}"${value === selected ? " selected" : ""}>${escapeHtml(formatComma(value, 1, language))} °C</option>`;
+        }
+        return html;
+      };
+      const points = day.length
+        ? day.map((point, index) => `<div class="point">
+            <input type="time" step="60" required data-field="time" data-index="${index}" value="${escapeHtml(point.time)}" aria-label="${escapeHtml(`${texts.scheduleTime} ${index + 1}`)}"${locked ? " disabled" : ""}>
+            <select data-field="temperature" data-index="${index}" aria-label="${escapeHtml(`${texts.scheduleTemperature} ${index + 1}`)}"${locked ? " disabled" : ""}>${options(point.temperature)}</select>
+            <button type="button" class="point-remove" data-action="schedule-remove" data-index="${index}" aria-label="${escapeHtml(texts.scheduleRemove)}" title="${escapeHtml(texts.scheduleRemove)}">${icon("delete")}</button>
+          </div>`).join("")
+        : `<div class="points-empty">${escapeHtml(texts.scheduleEmptyDay)}</div>`;
+      const copy = Object.keys(SCHEDULE_COPY_TARGETS).map((key) => `<button type="button" data-action="schedule-copy" data-target="${key}">${escapeHtml(texts.scheduleCopyTargets[key])}</button>`).join("");
+      const status = schedule.phase === "saving"
+        ? `<div class="schedule-status" role="status">${escapeHtml(texts.scheduleSaving)}</div>`
+        : schedule.problem
+          ? `<div class="schedule-error" role="alert">${escapeHtml(texts.scheduleProblems[schedule.problem])}</div>`
+          : schedule.phase === "error"
+            ? `<div class="schedule-error" role="alert">${escapeHtml(texts.scheduleSaveFailed)}${schedule.message ? ` · ${escapeHtml(schedule.message)}` : ""}</div>`
+            : "";
+      body = `<label class="schedule-enabled"><input type="checkbox" data-field="enabled"${schedule.enabled ? " checked" : ""}${locked ? " disabled" : ""}>${escapeHtml(texts.scheduleActive)}</label>
+        <div class="day-tabs" role="group" aria-label="${escapeHtml(texts.scheduleDays)}">${tabs}</div>
+        <div class="points">${points}</div>
+        <button type="button" class="schedule-add" data-action="schedule-add"${day.length >= SCHEDULE_MAX_POINTS || locked ? " disabled" : ""}>${icon("plus")}${escapeHtml(texts.scheduleAdd)}</button>
+        <div class="schedule-copy"><div class="schedule-copy-label">${escapeHtml(texts.scheduleCopy)}</div><div class="schedule-copy-options">${copy}</div></div>
+        <div class="schedule-hint">${escapeHtml(texts.scheduleHint)}</div>
+        ${status}`;
+    }
+    return `<div class="dialog-backdrop">
+      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="schedule-title">
+        <div class="dialog-head">
+          <span class="dialog-title" id="schedule-title">${escapeHtml(texts.scheduleTitle(name))}</span>
+          <button type="button" class="dialog-close" data-action="schedule-close" aria-label="${escapeHtml(texts.scheduleClose)}" title="${escapeHtml(texts.scheduleClose)}">${icon("close")}</button>
+        </div>
+        <div class="dialog-body">${body}</div>
+        <div class="dialog-foot">
+          <button type="button" class="confirm-no" data-action="schedule-close"${schedule.phase === "saving" ? " disabled" : ""}>${escapeHtml(texts.cancel)}</button>
+          <button type="button" class="confirm-yes" data-action="schedule-save"${locked ? " disabled" : ""}>${escapeHtml(texts.scheduleSave)}</button>
+        </div>
+      </div>
+    </div>`;
   }
 
   _raiseRange(room) {
@@ -1956,7 +2440,7 @@ export class ContromePanel extends Base {
 
   /** "Danach" only with the real values of the firmware, see afterTemporary. */
   _afterHtml(room) {
-    const after = afterTemporary(room.permanentTarget, room.temporaryUntil, room.temporaryMode, Date.now());
+    const after = afterTemporary(room.returnTarget ?? room.permanentTarget, room.temporaryUntil, room.temporaryMode, Date.now());
     if (!after) return "";
     const texts = this._texts();
     const language = String(this._hass.language ?? "en");
@@ -2600,6 +3084,10 @@ export class ContromePanel extends Base {
   /** Escape cancels open confirmations and adjustments, wherever the focus is. */
   _onGlobalKey(event) {
     if (event.key !== "Escape") return;
+    if (this._schedule) {
+      this._closeSchedule();
+      return;
+    }
     const open = [...this._write].filter(([, state]) => state.phase === "confirm" || state.phase === "drag");
     if (!open.length) return;
     this._cancelDrag();
