@@ -415,6 +415,34 @@ export function copyDay(days, from, targets) {
   return days.map((day, index) => (index !== from && targets.includes(index) ? days[from].map((point) => ({ ...point })) : day));
 }
 
+/** Rooms whose stored week can be imported: other rooms with at least one switching point. */
+export function importSources(schedules, rooms, ownId) {
+  return rooms
+    .filter((room) => room.climateId !== ownId && normalizeSchedule(schedules?.[room.climateId]).days.some((day) => day.length))
+    .map((room) => ({ entityId: room.climateId, name: room.name }));
+}
+
+/** Rooms a week can be pushed to: other rooms the panel may write to. */
+export function pushTargets(schedules, rooms, writeEntities, ownId) {
+  return rooms
+    .filter((room) => room.climateId !== ownId && writeEntities.has(room.climateId))
+    .map((room) => ({ entityId: room.climateId, name: room.name, hasSchedule: Object.hasOwn(schedules ?? {}, room.climateId) }));
+}
+
+/** Why a week cannot be saved for this many other rooms too; an empty week would remove their schedules. */
+export function pushProblem(days, targetCount) {
+  return scheduleProblem(days) ?? (targetCount > 0 && !days.some((day) => day.length) ? "pushEmpty" : null);
+}
+
+/** After a push with refused rooms: only those stay chosen, and the text names them with their reasons. */
+export function pushOutcome(failed, describe) {
+  const reasons = [...new Set(failed.map((target) => target.message).filter(Boolean))];
+  return {
+    pushTo: failed.map((target) => target.entityId),
+    message: [describe(failed.map((target) => target.name).join(", ")), ...reasons].join(" · "),
+  };
+}
+
 /** The next switching point reported by the integration, null without an active schedule. */
 export function scheduleNext(room) {
   if (!room.scheduleEnabled || typeof room.scheduleNext !== "string" || !isNumber(room.scheduleNextTemperature)) return null;
@@ -631,7 +659,17 @@ const TEXTS = {
       temperature: "Temperaturen von 5 bis 30 °C in Schritten von 0,5.",
       duplicate: "Eine Uhrzeit darf pro Tag nur einmal vorkommen.",
       count: "Höchstens 12 Schaltzeiten pro Tag.",
+      pushEmpty: "Ein leeres Zeitprogramm lässt sich nicht übertragen.",
     },
+    scheduleImport: "Schaltzeiten aus anderem Raum übernehmen",
+    scheduleImportChoose: "Raum wählen …",
+    scheduleImportApply: "Übernehmen",
+    scheduleImportHint: "Ersetzt alle Schaltzeiten in diesem Dialog. Gespeichert wird erst mit „Speichern“.",
+    schedulePush: "Beim Speichern auch übertragen auf",
+    schedulePushReplaces: "ersetzt das vorhandene Zeitprogramm",
+    scheduleSavePush: (count) => `Speichern für ${count} Räume`,
+    scheduleImported: (room) => `Schaltzeiten aus ${room} übernommen, noch nicht gespeichert.`,
+    schedulePushFailed: (rooms) => `Hier gespeichert, aber nicht übertragen auf: ${rooms}`,
     scheduleHint: "Zu jeder Schaltzeit wird die Solltemperatur dauerhaft gesetzt. Läuft gerade „Kurz wärmer“, gilt der neue Wert danach. Schaltzeiten während eines Neustarts von Home Assistant werden nicht nachgeholt. Ein Zeitprogramm in Controme für diesen Raum bitte abschalten.",
   },
   en: {
@@ -732,7 +770,17 @@ const TEXTS = {
       temperature: "Temperatures from 5 to 30 °C in steps of 0.5.",
       duplicate: "A time may appear only once per day.",
       count: "At most 12 switching points per day.",
+      pushEmpty: "An empty schedule cannot be pushed.",
     },
+    scheduleImport: "Take switching points from another room",
+    scheduleImportChoose: "Choose a room …",
+    scheduleImportApply: "Import",
+    scheduleImportHint: "Replaces all switching points in this dialog. Nothing is stored before \"Save\".",
+    schedulePush: "On saving, also push to",
+    schedulePushReplaces: "replaces the existing schedule",
+    scheduleSavePush: (count) => `Save for ${count} rooms`,
+    scheduleImported: (room) => `Switching points taken from ${room}, not saved yet.`,
+    schedulePushFailed: (rooms) => `Saved here, but not pushed to: ${rooms}`,
     scheduleHint: "At every switching point the target temperature is set permanently. While \"Briefly warmer\" runs, the new value applies afterwards. Switching points during a restart of Home Assistant are not caught up. Please switch off a schedule in Controme for this room.",
   },
 };
@@ -1333,6 +1381,24 @@ const ROOMS_CSS = `
 .schedule-copy-label { font-size: 13px; font-weight: 600; color: var(--text); }
 .schedule-copy-options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .schedule-copy-options button { min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 16px; color: var(--text-2); font-size: 13px; }
+.schedule-import { display: flex; gap: 8px; margin-top: 6px; }
+.schedule-import select {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.schedule-import button { flex: 0 0 auto; min-height: 40px; padding: 0 14px; border: 1px solid var(--line); border-radius: 8px; color: var(--accent-text); font-weight: 600; }
+.schedule-import button[disabled] { opacity: 0.5; cursor: not-allowed; }
+.schedule-note { margin-top: 6px; font-size: 13px; line-height: 18px; color: var(--text-2); }
+.schedule-push { display: flex; align-items: center; gap: 10px; min-height: 40px; cursor: pointer; }
+.schedule-push input { flex: 0 0 20px; width: 20px; height: 20px; accent-color: var(--accent-dark); }
+.schedule-push small { display: block; font-size: 12px; color: var(--text-2); }
 .schedule-hint { margin-top: 16px; font-size: 13px; line-height: 18px; color: var(--text-2); }
 .schedule-error { margin-top: 12px; color: var(--danger); font-weight: 600; }
 .schedule-status { margin-top: 12px; color: var(--accent-text); font-weight: 600; }
@@ -1676,7 +1742,8 @@ export class ContromePanel extends Base {
     this._reviewCursor = null;
     this._editing = new Set();
     this._countdown = null;
-    // The open schedule editor: { entityId, enabled, days, day, phase, problem, message }
+    // The open schedule editor: { entityId, enabled, days, day, phase, problem, message,
+    // others (the stored weeks of all rooms), importFrom, pushTo (entity IDs), notice }
     this._schedule = null;
     this.attachShadow({ mode: "open" });
     const style = document.createElement("style");
@@ -2087,6 +2154,9 @@ export class ContromePanel extends Base {
       case "schedule-copy":
         this._editSchedule((schedule) => ({ ...schedule, days: copyDay(schedule.days, schedule.day, SCHEDULE_COPY_TARGETS[target.dataset.target] ?? []) }));
         break;
+      case "schedule-import":
+        this._importSchedule();
+        break;
       case "schedule-save":
         this._saveSchedule();
         break;
@@ -2262,22 +2332,27 @@ export class ContromePanel extends Base {
   async _openSchedule(entityId) {
     const room = this._roomOf(entityId);
     if (!room || !this._writeEntities.has(entityId)) return;
+    // A save in flight belongs to the open editor, no other room may take its place
+    if (this._schedule?.phase === "saving") return;
     const today = zonedParts(Date.now(), this._timeZone()).weekday;
-    this._schedule = { entityId, enabled: true, days: emptyWeek(), day: today >= 0 ? today : 0, phase: "loading", problem: null, message: "" };
+    this._schedule = { entityId, enabled: true, days: emptyWeek(), day: today >= 0 ? today : 0, phase: "loading", problem: null, message: "", others: {}, importFrom: "", pushTo: [], notice: "" };
     this._render();
     let raw = null;
+    let others = {};
     let failed = false;
     try {
       const answer = await this._hass.callWS({ type: "controme/panel/schedules" });
-      raw = answer?.schedules?.[entityId] ?? null;
+      others = answer?.schedules ?? {};
+      raw = others[entityId] ?? null;
     } catch (err) {
       failed = true;
       // Without the stored week nothing may be edited or saved, it would replace that week
       const message = errorText(err, await this._loadErrorTexts());
-      if (this._schedule?.entityId === entityId) this._schedule = { ...this._schedule, phase: "loadError", message };
+      if (this._schedule?.entityId === entityId && this._schedule.phase === "loading") this._schedule = { ...this._schedule, phase: "loadError", message };
     }
-    if (this._schedule?.entityId !== entityId) return;
-    if (!failed) this._schedule = { ...this._schedule, ...normalizeSchedule(raw), phase: "edit" };
+    // A late answer of an earlier opening must not undo edits or a save of this one
+    if (this._schedule?.entityId !== entityId || (!failed && this._schedule.phase !== "loading")) return;
+    if (!failed) this._schedule = { ...this._schedule, ...normalizeSchedule(raw), others, phase: "edit" };
     this._render();
     this.shadowRoot.querySelector(".dialog-close")?.focus();
   }
@@ -2291,9 +2366,9 @@ export class ContromePanel extends Base {
   }
 
   /** Change the open editor; nothing is stored or sent before "Speichern". */
-  _editSchedule(change) {
+  _editSchedule(change, notice = "") {
     if (!this._schedule || ["saving", "loading", "loadError"].includes(this._schedule.phase)) return;
-    this._schedule = { ...change(this._schedule), problem: null, phase: "edit", message: "" };
+    this._schedule = { ...change(this._schedule), problem: null, phase: "edit", message: "", notice };
     this._render();
   }
 
@@ -2310,11 +2385,34 @@ export class ContromePanel extends Base {
     }));
   }
 
+  /** Take the switching points of the chosen room into the editor; "Aktiv" stays as it is. */
+  _importSchedule() {
+    const from = this._schedule?.importFrom;
+    const source = this._schedule?.others?.[from];
+    if (!source) return;
+    const name = this._roomOf(from)?.name ?? from;
+    this._editSchedule((schedule) => ({ ...schedule, days: normalizeSchedule(source).days, importFrom: "" }), this._texts().scheduleImported(name));
+    // The button just used is disabled again, so the focus moves to the shown day
+    this.shadowRoot.querySelector('[data-action="schedule-day"][aria-pressed="true"]')?.focus();
+  }
+
   _onChange(event) {
     const field = event.target instanceof Element ? event.target.closest("[data-field]") : null;
     if (!field || !this._schedule) return;
     if (field.dataset.field === "enabled") {
       this._editSchedule((schedule) => ({ ...schedule, enabled: field.checked }));
+      return;
+    }
+    if (field.dataset.field === "import") {
+      this._editSchedule((schedule) => ({ ...schedule, importFrom: field.value }));
+      return;
+    }
+    if (field.dataset.field === "push") {
+      const target = field.dataset.room;
+      this._editSchedule((schedule) => ({
+        ...schedule,
+        pushTo: field.checked ? [...new Set([...schedule.pushTo, target])] : schedule.pushTo.filter((entityId) => entityId !== target),
+      }));
       return;
     }
     const position = Number(field.dataset.index);
@@ -2341,34 +2439,74 @@ export class ContromePanel extends Base {
     }
     const enabled = this.shadowRoot.querySelector('[data-field="enabled"]');
     if (enabled && enabled.checked !== schedule.enabled) enabled.checked = schedule.enabled;
+    const source = this.shadowRoot.querySelector('[data-field="import"]');
+    if (source && source !== focused && source.value !== schedule.importFrom) source.value = schedule.importFrom;
+    for (const box of this.shadowRoot.querySelectorAll('[data-field="push"]')) {
+      const checked = schedule.pushTo.includes(box.dataset.room);
+      if (box.checked !== checked) box.checked = checked;
+    }
+  }
+
+  /** The rooms the open week is also saved to: chosen, still there and still allowed. */
+  _pushTargets(schedule) {
+    return pushTargets(schedule.others, collectRooms(this._hass), this._writeEntities, schedule.entityId)
+      .filter((target) => schedule.pushTo.includes(target.entityId));
   }
 
   async _saveSchedule() {
     const schedule = this._schedule;
     if (!schedule || ["saving", "loading", "loadError"].includes(schedule.phase)) return;
-    const problem = scheduleProblem(schedule.days);
+    const targets = this._pushTargets(schedule);
+    // An empty week removes a schedule, that must not happen to other rooms by the way
+    const problem = pushProblem(schedule.days, targets.length);
     if (problem) {
       this._schedule = { ...schedule, problem };
       this._render();
       return;
     }
-    this._schedule = { ...schedule, phase: "saving", problem: null, message: "" };
+    this._schedule = { ...schedule, phase: "saving", problem: null, message: "", notice: "" };
     this._render();
+    // Only the editor that started this save may be changed by its result
+    const mine = () => this._schedule?.entityId === schedule.entityId && this._schedule.phase === "saving";
+    const days = schedule.days.map((day) => [...day].sort((a, b) => a.time.localeCompare(b.time)));
+    const save = (entityId) => this._hass.callWS({ type: "controme/panel/save_schedule", entity_id: entityId, enabled: schedule.enabled, days });
     try {
-      await this._hass.callWS({
-        type: "controme/panel/save_schedule",
-        entity_id: schedule.entityId,
-        enabled: schedule.enabled,
-        days: schedule.days.map((day) => [...day].sort((a, b) => a.time.localeCompare(b.time))),
-      });
-      this._schedule = { ...this._schedule, phase: "edit" };
-      this._closeSchedule();
+      await save(schedule.entityId);
     } catch (err) {
-      this._schedule = this._schedule && { ...this._schedule, phase: "error", message: errorText(err, await this._loadErrorTexts()) };
+      const message = errorText(err, await this._loadErrorTexts());
+      if (!mine()) return;
+      this._schedule = { ...this._schedule, phase: "error", message };
       // The allowlist may have changed in the meantime
       this._loadConfig();
       this._render();
+      return;
     }
+    // One room after the other: a refused room does not stop the others
+    const failed = [];
+    const stored = { [schedule.entityId]: { enabled: schedule.enabled, days } };
+    for (const target of targets) {
+      try {
+        await save(target.entityId);
+        stored[target.entityId] = { enabled: schedule.enabled, days };
+      } catch (err) {
+        failed.push({ ...target, message: errorText(err, await this._loadErrorTexts()) });
+      }
+    }
+    if (!mine()) return;
+    if (!failed.length) {
+      this._schedule = { ...this._schedule, phase: "edit" };
+      this._closeSchedule();
+      return;
+    }
+    // Only the refused rooms stay chosen, so saving again repeats just those
+    this._schedule = {
+      ...this._schedule,
+      phase: "pushError",
+      others: { ...this._schedule.others, ...stored },
+      ...pushOutcome(failed, this._texts().schedulePushFailed),
+    };
+    this._loadConfig();
+    this._render();
   }
 
   _scheduleDialog() {
@@ -2380,6 +2518,7 @@ export class ContromePanel extends Base {
     const language = String(this._hass.language ?? "en");
     const locked = ["loading", "saving", "loadError"].includes(schedule.phase);
     const names = this._weekdayNames();
+    const pushCount = this._pushTargets(schedule).length;
     let body;
     if (schedule.phase === "loading") {
       body = `<div class="schedule-status" role="status">${escapeHtml(texts.scheduleLoading)}</div>`;
@@ -2410,12 +2549,37 @@ export class ContromePanel extends Base {
           ? `<div class="schedule-error" role="alert">${escapeHtml(texts.scheduleProblems[schedule.problem])}</div>`
           : schedule.phase === "error"
             ? `<div class="schedule-error" role="alert">${escapeHtml(texts.scheduleSaveFailed)}${schedule.message ? ` · ${escapeHtml(schedule.message)}` : ""}</div>`
-            : "";
+            : schedule.phase === "pushError"
+              ? `<div class="schedule-error" role="alert">${escapeHtml(schedule.message)}</div>`
+              : schedule.notice
+                ? `<div class="schedule-status" role="status">${escapeHtml(schedule.notice)}</div>`
+                : "";
+      const rooms = collectRooms(this._hass);
+      const sources = importSources(schedule.others, rooms, schedule.entityId);
+      const importHtml = sources.length
+        ? `<div class="schedule-copy"><div class="schedule-copy-label">${escapeHtml(texts.scheduleImport)}</div>
+            <div class="schedule-import">
+              <select data-field="import" aria-label="${escapeHtml(texts.scheduleImport)}"${locked ? " disabled" : ""}>
+                <option value="">${escapeHtml(texts.scheduleImportChoose)}</option>
+                ${sources.map((source) => `<option value="${escapeHtml(source.entityId)}"${source.entityId === schedule.importFrom ? " selected" : ""}>${escapeHtml(source.name)}</option>`).join("")}
+              </select>
+              <button type="button" data-action="schedule-import"${locked || !sources.some((source) => source.entityId === schedule.importFrom) ? " disabled" : ""}>${escapeHtml(texts.scheduleImportApply)}</button>
+            </div>
+            <div class="schedule-note">${escapeHtml(texts.scheduleImportHint)}</div></div>`
+        : "";
+      const targets = pushTargets(schedule.others, rooms, this._writeEntities, schedule.entityId);
+      const pushHtml = targets.length
+        ? `<div class="schedule-copy" role="group" aria-label="${escapeHtml(texts.schedulePush)}"><div class="schedule-copy-label">${escapeHtml(texts.schedulePush)}</div>
+            ${targets.map((target) => `<label class="schedule-push"><input type="checkbox" data-field="push" data-room="${escapeHtml(target.entityId)}"${schedule.pushTo.includes(target.entityId) ? " checked" : ""}${locked ? " disabled" : ""}>
+              <span>${escapeHtml(target.name)}${target.hasSchedule ? `<small>${escapeHtml(texts.schedulePushReplaces)}</small>` : ""}</span></label>`).join("")}</div>`
+        : "";
       body = `<label class="schedule-enabled"><input type="checkbox" data-field="enabled"${schedule.enabled ? " checked" : ""}${locked ? " disabled" : ""}>${escapeHtml(texts.scheduleActive)}</label>
         <div class="day-tabs" role="group" aria-label="${escapeHtml(texts.scheduleDays)}">${tabs}</div>
         <div class="points">${points}</div>
         <button type="button" class="schedule-add" data-action="schedule-add"${day.length >= SCHEDULE_MAX_POINTS || locked ? " disabled" : ""}>${icon("plus")}${escapeHtml(texts.scheduleAdd)}</button>
         <div class="schedule-copy"><div class="schedule-copy-label">${escapeHtml(texts.scheduleCopy)}</div><div class="schedule-copy-options">${copy}</div></div>
+        ${importHtml}
+        ${pushHtml}
         <div class="schedule-hint">${escapeHtml(texts.scheduleHint)}</div>
         ${status}`;
     }
@@ -2428,7 +2592,7 @@ export class ContromePanel extends Base {
         <div class="dialog-body">${body}</div>
         <div class="dialog-foot">
           <button type="button" class="confirm-no" data-action="schedule-close"${schedule.phase === "saving" ? " disabled" : ""}>${escapeHtml(texts.cancel)}</button>
-          <button type="button" class="confirm-yes" data-action="schedule-save"${locked ? " disabled" : ""}>${escapeHtml(texts.scheduleSave)}</button>
+          <button type="button" class="confirm-yes" data-action="schedule-save"${locked ? " disabled" : ""}>${escapeHtml(pushCount ? texts.scheduleSavePush(pushCount + 1) : texts.scheduleSave)}</button>
         </div>
       </div>
     </div>`;

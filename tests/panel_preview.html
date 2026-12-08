@@ -38,6 +38,8 @@ const REFERENCE_SLOT = 142;
 
 window.__panelCalls = [];
 window.__schedules = {};
+// Rooms whose schedule cannot be saved, to try a partly failed push
+window.__refuse = new Set();
 const forbidden = (name) => () => {
   window.__panelCalls.push({ forbidden: name });
   throw new Error(`${name} is not available in the preview`);
@@ -244,7 +246,7 @@ const hass = {
       case "controme/panel/schedules":
         return { schedules: window.__schedules };
       case "controme/panel/save_schedule": {
-        if (params.get("save") === "error") {
+        if (params.get("save") === "error" || window.__refuse.has(message.entity_id)) {
           throw { code: "home_assistant_error", message: "Mock: refused", translation_domain: "controme", translation_key: "panel_write_not_allowed" };
         }
         window.__schedules[message.entity_id] = { enabled: message.enabled, days: message.days };

@@ -38,6 +38,10 @@ import {
   SCHEDULE_COPY_TARGETS,
   copyDay,
   emptyWeek,
+  importSources,
+  pushOutcome,
+  pushProblem,
+  pushTargets,
   newPoint,
   normalizeSchedule,
   scheduleNext,
@@ -699,14 +703,65 @@ test("schedule: rooms read the schedule attributes, a remembered value wins for 
   assert.ok(source.includes('action === "reset" ? room.returnTarget ?? room.permanentTarget : room.target'));
 });
 
+test("schedule: import offers other rooms with switching points, push only released rooms", () => {
+  const rooms = [{ climateId: "climate.a", name: "A" }, { climateId: "climate.b", name: "B" }, { climateId: "climate.c", name: "C" }, { climateId: "climate.d", name: "D" }];
+  const week = (points) => [points, [], [], [], [], [], []];
+  const schedules = {
+    "climate.a": { enabled: true, days: week([{ time: "06:00", temperature: 21 }]) },
+    "climate.b": { enabled: false, days: week([{ time: "07:00", temperature: 20 }]) },
+    "climate.c": { enabled: true, days: week([]) },
+    "climate.gone": { enabled: true, days: week([{ time: "07:00", temperature: 20 }]) },
+  };
+  assert.deepEqual(importSources(schedules, rooms, "climate.a"), [{ entityId: "climate.b", name: "B" }], "not itself, not an empty week, not a vanished room");
+  assert.deepEqual(importSources(null, rooms, "climate.a"), []);
+  const allowed = new Set(["climate.a", "climate.b", "climate.d"]);
+  assert.deepEqual(pushTargets(schedules, rooms, allowed, "climate.a"), [
+    { entityId: "climate.b", name: "B", hasSchedule: true },
+    { entityId: "climate.d", name: "D", hasSchedule: false },
+  ]);
+  assert.deepEqual(pushTargets(schedules, rooms, new Set(), "climate.a"), []);
+});
+
+test("schedule: an empty week is never pushed, refused rooms stay chosen with their reasons", () => {
+  const filled = [[{ time: "06:00", temperature: 21 }], [], [], [], [], [], []];
+  assert.equal(pushProblem(filled, 2), null);
+  assert.equal(pushProblem(emptyWeek(), 0), null, "an empty week may still remove the own schedule");
+  assert.equal(pushProblem(emptyWeek(), 1), "pushEmpty");
+  assert.equal(pushProblem([[{ time: "", temperature: 21 }], [], [], [], [], [], []], 1), "time", "a broken week is reported first");
+  const describe = (rooms) => `not pushed to: ${rooms}`;
+  const failed = [
+    { entityId: "climate.b", name: "B", message: "refused" },
+    { entityId: "climate.c", name: "C", message: "refused" },
+    { entityId: "climate.d", name: "D", message: "" },
+  ];
+  assert.deepEqual(pushOutcome(failed, describe), { pushTo: ["climate.b", "climate.c", "climate.d"], message: "not pushed to: B, C, D · refused" });
+  assert.equal(pushOutcome([failed[2]], describe).message, "not pushed to: D", "no dangling separator");
+});
+
+test("schedule: importing only changes the editor, pushing goes through the save of each room", () => {
+  const source = readFileSync(SOURCE_URL, "utf8");
+  const importer = source.slice(source.indexOf("  _importSchedule()"), source.indexOf("  _onChange(event)"));
+  assert.ok(importer.includes("this._editSchedule(") && !importer.includes("callWS"), "an import sends nothing");
+  assert.ok(!importer.includes("enabled"), "an import leaves the active switch alone");
+  const save = source.slice(source.indexOf("  async _saveSchedule()"), source.indexOf("  _scheduleDialog()"));
+  assert.ok(save.indexOf("await save(schedule.entityId)") < save.indexOf("for (const target of targets)"), "the own room first");
+  assert.ok(save.includes("pushProblem(schedule.days, targets.length)"), "an empty week is never pushed");
+  assert.ok(save.includes("...pushOutcome(failed,"), "only refused rooms stay chosen");
+  assert.equal(save.split("if (!mine()) return;").length - 1, 2, "a result never lands in another room's editor");
+  const open = source.slice(source.indexOf("  async _openSchedule(entityId)"), source.indexOf("  _closeSchedule()"));
+  assert.ok(open.includes('if (this._schedule?.phase === "saving") return;'), "no other editor opens during a save");
+  const targets = source.slice(source.indexOf("  _pushTargets(schedule)"), source.indexOf("  async _saveSchedule()"));
+  assert.ok(targets.includes("this._writeEntities") && targets.includes("schedule.pushTo.includes("));
+});
+
 test("schedule: the editor saves only with its button and stores nothing on the way", () => {
   const source = readFileSync(SOURCE_URL, "utf8");
   assert.equal(source.split('type: "controme/panel/save_schedule"').length - 1, 1);
   const save = source.slice(source.indexOf("  async _saveSchedule()"), source.indexOf("  _scheduleDialog()"));
-  assert.ok(save.includes("controme/panel/save_schedule") && save.includes("scheduleProblem("));
+  assert.ok(save.includes("controme/panel/save_schedule") && save.includes("pushProblem("));
   assert.equal(source.split("_saveSchedule(").length - 1, 2, "defined once and called once");
   assert.ok(source.includes('case "schedule-save":'));
-  const edit = source.slice(source.indexOf("  _editSchedule(change)"), source.indexOf("  async _saveSchedule()"));
+  const edit = source.slice(source.indexOf("  _editSchedule(change, notice = \"\")"), source.indexOf("  async _saveSchedule()"));
   assert.ok(!edit.includes("callWS"), "editing never sends");
   // The editor is only offered for released rooms
   const open = source.slice(source.indexOf("  async _openSchedule(entityId)"), source.indexOf("  _closeSchedule()"));
@@ -725,7 +780,7 @@ test("schedule: after a failed load nothing can be edited or saved", () => {
   const source = readFileSync(SOURCE_URL, "utf8");
   const open = source.slice(source.indexOf("  async _openSchedule(entityId)"), source.indexOf("  _closeSchedule()"));
   assert.ok(open.includes('phase: "loadError"'));
-  for (const name of ["  _editSchedule(change)", "  async _saveSchedule()"]) {
+  for (const name of ["  _editSchedule(change, notice = \"\")", "  async _saveSchedule()"]) {
     const body = source.slice(source.indexOf(name), source.indexOf("\n  }\n", source.indexOf(name)));
     assert.ok(body.includes('"loadError"'), name);
   }
