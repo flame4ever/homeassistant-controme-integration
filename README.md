@@ -22,7 +22,7 @@ Home Assistant integration for Controme heating systems. This integration allows
 - Transmission monitoring: shows when Controme last received sensor data and flags sensors that stopped transmitting
 - List of the Controme temperature scenes
 - Services for temporary temperatures, resetting them and single-room scenes
-- Dashboard panel with room cards, a detail view and a 24 hour time-lapse (see "Dashboard Panel")
+- Dashboard panel with room cards, a detail view and a 24 hour history view (see "Dashboard Panel")
 - Automatic updates every 60 seconds
 
 ## Installation
@@ -77,7 +77,7 @@ For each room, the integration creates:
 - Operation Mode
 - **Control Deviation** (`sensor.controme_<room>_control_deviation`, unit K, device class temperature difference): current temperature minus target temperature plus total offset, rounded to 0.01 K. Negative means too cold. Calculated from the room data without an extra request; only created for rooms with current and target temperature. A missing total offset counts as 0.
 - **Valve Position** (`sensor.controme_<room>_valve`, %, disabled by default): mean of the room's outputs from `/outs/`. The attribute `outputs` lists the single outputs (e.g. `{"6": 0, "7": 25}`). Only created for rooms with outputs. On relay systems the outputs are only 0 or 1, so the value is 0-1 "%" there; that is why the sensor is disabled by default.
-- **Output** (`sensor.controme_<room>_output_<key>`, %, disabled by default): one sensor per output of the room, for the history in the time-lapse of the dashboard panel.
+- **Output** (`sensor.controme_<room>_output_<key>`, %, disabled by default): one sensor per output of the room, for the history in the history view of the dashboard panel.
 - **Further sensors** (`sensor.controme_<room>_sensor_<name>`, disabled by default): sensors of a room that are neither the room temperature sensor nor a return sensor, named after their Controme description, with the attributes `sensor_id` and `last_transmission`. Only sensors whose description clearly names humidity ("feuchte"/"humid", %) or temperature ("temp", °C) are created; all others are skipped (see the debug log), nothing is guessed. These sensors often only duplicate the existing humidity sensor of the room (e.g. "LuftFeuchte ..." sensors report the same value as the room humidity), which is why they are disabled by default.
 
 ### Transmission Monitoring (hub device)
@@ -101,18 +101,18 @@ If the Controme system reports its software date, branch and hardware via `/info
 
 ## Dashboard Panel
 
-The integration adds a panel "Controme" to the Home Assistant sidebar (`/controme-dashboard`) for all users. It works without any configuration; everything is read only until rooms are released (see below). The panel makes no requests outside Home Assistant, it has no Controme logo or images, and the font is only the Source Sans of your system, otherwise the Home Assistant font. A switch at the top changes between **Experte** (all views) and **Kompakt** (only the room view with closed cards); the choice is stored per browser. "Home Assistant" at the bottom of the panel sidebar leads back to your default dashboard; on narrow screens, and when the Home Assistant sidebar is set to always hidden, the menu button at the top left opens the Home Assistant sidebar.
+The integration adds a panel "Controme" to the Home Assistant sidebar (`/controme-dashboard`) for all users. It works without any configuration; everything is read only until rooms are released (see below). The panel makes no requests outside Home Assistant, it has no Controme logo or images, and it takes its colors and font from your Home Assistant theme, so it follows light and dark mode and your own theme. The design and the names of the views are the integration's own. A switch at the top changes between **Erweitert** (all views) and **Einfach** (only the room view with closed cards); the choice is stored per browser. The house icon in the header leads back to your default dashboard and the cog (admins only) to the options of the integration; on narrow screens, and when the Home Assistant sidebar is set to always hidden, the menu button at the top left opens the Home Assistant sidebar.
 
-- **Räume:** room cards with current and target temperature; the border color follows the current temperature.
-- **Räume PRO:** a temperature bar from 15 to 30 °C with current temperature (gray), target (black mark) and effective target (teal mark: target minus total offset), one valve bar per output (raw value in the tooltip) and the numbers with 2 decimals. Return temperatures are listed separately, because Controme does not assign them to an output.
-- **Zeitraffer:** the last 24 hours as a playable view of all rooms, with the mean valve opening of the house over time. The last point comes from the live states. A card turns pink while a valve is open and turns light blue while all valves are closed and the room lost at least 0.1 K in 30 minutes. This meaning is our own reading, Controme does not document the colors of its interface. Rooms without valve data stay neutral.
-- **Rückblick:** the room name in Räume PRO and in the Zeitraffer opens the last 48 hours of this room: current temperature, target and valve opening. Valve data exist from the moment the sensors are enabled.
+- **Übersicht:** one card per room with the current temperature, the target below the name, and, opened, the boost slider and the schedule.
+- **Details:** a temperature bar from 15 to 30 °C with current temperature (gray), target (dark mark, light in dark mode) and effective target (mark in the accent color: target minus total offset), one valve bar per output (raw value in the tooltip) and the numbers with 2 decimals. Return temperatures are listed separately, because Controme does not assign them to an output.
+- **Verlauf:** the last 24 hours as a playable view of all rooms, with the mean valve opening of the house over time. The last point comes from the live states. A card turns orange while a valve is open and is tinted in the accent color while all valves are closed and the room lost at least 0.1 K in 30 minutes. Rooms without valve data stay neutral.
+- **Rückblick:** the room name in Details and in the Verlauf opens the last 48 hours of this room: current temperature, target and valve opening. Valve data exist from the moment the sensors are enabled.
 
 ### Data sources
 - Rooms, floors and icons: climate attributes `floor_id`, `floor_index`, `floor_name`, `room_id`, `room_icon` (read from `/rooms/`, at most every 10 minutes) and `outputs` (from `/outs/`). They are not written to the recorder database. A value that Controme does not report is left out, nothing is made up.
 - Numbers with 2 decimals: the sensors current temperature, target temperature and total offset.
-- Time-lapse: the 5 minute statistics of the recorder (`recorder/statistics_during_period`). Without the recorder the view says so and shows the current values, the other views keep working. Gaps stay open and are not interpolated.
-- Valve history: the sensors `sensor.controme_<room>_output_<key>` (one per output, **disabled by default**) if they are enabled, otherwise the room mean from `sensor.controme_<room>_valve` (disabled by default as well), otherwise there are no valve bars in the time-lapse. The panel enables nothing itself, and the history starts when you enable the sensors.
+- History view: the 5 minute statistics of the recorder (`recorder/statistics_during_period`). Without the recorder the view says so and shows the current values, the other views keep working. Gaps stay open and are not interpolated.
+- Valve history: the sensors `sensor.controme_<room>_output_<key>` (one per output, **disabled by default**) if they are enabled, otherwise the room mean from `sensor.controme_<room>_valve` (disabled by default as well), otherwise there are no valve bars in the history view. The panel enables nothing itself, and the history starts when you enable the sensors.
 - The valve and output sensors are created during setup. If `/outs/` could not be read at that moment, or outputs are added later, their sensors are missing until the integration is reloaded.
 - On relay systems the outputs are only 0 or 1, so a valve bar then looks almost empty. This cannot be told apart from a nearly closed valve; the raw value is in the tooltip.
 

@@ -300,7 +300,7 @@ const hass = {
 };
 
 // The panel navigates with pushState, here this only changes the route of the mock
-const segments = { rooms: "raeume", pro: "pro", timelapse: "zeitraffer", room: `raum/${params.get("room") ?? ""}` };
+const segments = { rooms: "uebersicht", pro: "details", timelapse: "verlauf", room: `raum/${params.get("room") ?? ""}` };
 history.pushState = (_state, _title, url) => {
   window.__panelCalls.push({ navigate: url });
   panel.route = { prefix: "/controme-dashboard", path: String(url).replace("/controme-dashboard", "") };
@@ -311,7 +311,7 @@ if (params.get("mode") === "compact") {
   localStorage.setItem("controme-panel-mode", "expert");
 }
 panel.narrow = window.innerWidth < 768 && params.get("narrow") !== "0";
-panel.route = { prefix: "/controme-dashboard", path: `/${segments[view] ?? "raeume"}` };
+panel.route = { prefix: "/controme-dashboard", path: `/${segments[view] ?? "uebersicht"}` };
 panel.panel = { url_path: "controme-dashboard" };
 // The panel reads the stored mode when it is created
 panel._mode = params.get("mode") === "compact" ? "compact" : "expert";

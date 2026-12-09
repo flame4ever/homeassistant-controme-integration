@@ -28,7 +28,6 @@ import {
   errorText,
   steppedValue,
   effectiveTarget,
-  frameColor,
   groupFloors,
   meanPerFrame,
   ratioFromValue,
@@ -75,17 +74,6 @@ test("effective target: target minus offset", () => {
   assert.equal(effectiveTarget(20, -0.3), 20.3);
   assert.equal(effectiveTarget(22, null), null);
   assert.equal(effectiveTarget(null, 0.8), null);
-});
-
-test("border color follows the current temperature", () => {
-  assert.equal(frameColor(18.1), "#3f8e96");
-  assert.equal(frameColor(10), "#3f8e96");
-  assert.equal(frameColor(25.8), "#a03d61");
-  assert.equal(frameColor(40), "#a03d61");
-  assert.equal(frameColor(23), "#d6c874");
-  assert.match(frameColor(22.3), /^#[0-9a-f]{6}$/);
-  assert.notEqual(frameColor(22.3), frameColor(22.1));
-  assert.equal(frameColor(null), null);
 });
 
 test("clamping and rounding to 0.5", () => {
@@ -201,7 +189,7 @@ test("temporary state: rooms read the attributes, none of them changes nothing",
   assert.deepEqual([running.temporaryMode, running.temporaryUntil, running.permanentTarget], [true, "2026-10-15T15:30:00+00:00", 21]);
 });
 
-test("the write commands of the panel; no decorative sidebar chevrons", () => {
+test("the write commands of the panel; no decorative chevrons", () => {
   const source = readFileSync(SOURCE_URL, "utf8");
   assert.ok(source.includes("controme/panel/${result.send.action}_temporary_temperature"));
   assert.ok(!source.includes("callService"));
@@ -491,15 +479,26 @@ test("the menu button stays reachable with a hidden sidebar", () => {
   assert.equal(sidebarHidden(undefined), false);
 });
 
-test("the sidebar of the panel leads back to Home Assistant for every user", () => {
+test("the header of the panel leads back to Home Assistant for every user", () => {
   const source = readFileSync(SOURCE_URL, "utf8");
-  const foot = source.slice(source.indexOf('<div class="side-foot">'), source.indexOf("</aside>"));
+  const foot = source.slice(source.indexOf('<header class="topbar">'), source.indexOf("</header>"));
   assert.ok(foot.includes('data-action="open-home"'));
   // Only the configuration is limited to admins
   assert.ok(foot.indexOf("is_admin") < foot.indexOf("open-config"));
   const withoutAdmin = foot.replace(/\$\{user\?\.is_admin \? `[\s\S]*?` : ""\}/g, "");
   assert.ok(withoutAdmin.includes('data-action="open-home"'));
   assert.ok(!withoutAdmin.includes('data-action="open-config"'));
+});
+
+test("dragging the slider finds the target value of the card, old links still open their view", () => {
+  const source = readFileSync(SOURCE_URL, "utf8");
+  const card = source.slice(source.indexOf("  _roomCard(room) {"), source.indexOf("  _targetText(room) {"));
+  const drag = source.slice(source.indexOf("  _moveDrag(event) {"), source.indexOf("  _onPointerUp(event) {"));
+  const queried = [...drag.matchAll(/querySelector\("\.([a-z-]+)"\)/g)].map((match) => match[1]);
+  assert.ok(queried.includes("card-target-value"));
+  for (const name of queried.filter((name) => name.startsWith("card-"))) assert.ok(card.includes(`class="${name}"`), name);
+  assert.ok(source.includes("const OLD_ROUTE_SEGMENTS = { raeume: VIEW_ROOMS, pro: VIEW_PRO, zeitraffer: VIEW_TIMELAPSE };"));
+  assert.ok(source.includes("OLD_ROUTE_SEGMENTS[segment] ?? VIEW_ROOMS"));
 });
 
 test("a closed card is not stretched to the height of an open one", () => {

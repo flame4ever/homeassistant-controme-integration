@@ -12,7 +12,8 @@ const VIEW_ROOMS = "rooms";
 const VIEW_PRO = "pro";
 const VIEW_TIMELAPSE = "timelapse";
 const VIEW_ROOM = "room";
-const ROUTE_SEGMENTS = { [VIEW_ROOMS]: "raeume", [VIEW_PRO]: "pro", [VIEW_TIMELAPSE]: "zeitraffer", [VIEW_ROOM]: "raum" };
+const ROUTE_SEGMENTS = { [VIEW_ROOMS]: "uebersicht", [VIEW_PRO]: "details", [VIEW_TIMELAPSE]: "verlauf", [VIEW_ROOM]: "raum" };
+const OLD_ROUTE_SEGMENTS = { raeume: VIEW_ROOMS, pro: VIEW_PRO, zeitraffer: VIEW_TIMELAPSE };
 const DEFAULT_PREFIX = "/controme-dashboard";
 const CONFIG_PATH = "/config/integrations/integration/controme";
 // Home Assistant opens the default dashboard of the user for the root path
@@ -21,7 +22,7 @@ const HOME_PATH = "/";
 // Temperature scale of the bars in °C
 export const SCALE_MIN = 15;
 export const SCALE_MAX = 30;
-// "Kurz wärmer": from the current target up to this many Kelvin higher, never above 30 °C
+// Boost: from the current target up to this many Kelvin higher, never above 30 °C
 export const RAISE_MAX_KELVIN = 5;
 export const ABSOLUTE_MAX_TEMP = 30;
 export const TEMP_STEP = 0.5;
@@ -39,19 +40,6 @@ export const COOLING_KELVIN = 0.1;
 const COOLING_FRAMES = 6;
 const PLAY_DURATION_MS = 30000;
 const HISTORY_MAX_AGE_MS = 5 * 60 * 1000;
-
-// Border color of a room card by its current temperature
-export const FRAME_STOPS = [
-  [18.1, [0x3f, 0x8e, 0x96]],
-  [19.2, [0x4f, 0x88, 0x50]],
-  [20.1, [0x82, 0x90, 0x67]],
-  [21.0, [0x81, 0x8e, 0x64]],
-  [22.1, [0x89, 0x96, 0x70]],
-  [22.5, [0xab, 0xb9, 0x75]],
-  [23.0, [0xd6, 0xc8, 0x74]],
-  [24.3, [0xaa, 0x4e, 0x48]],
-  [25.8, [0xa0, 0x3d, 0x61]],
-];
 
 const isNumber = (value) => typeof value === "number" && Number.isFinite(value);
 
@@ -74,27 +62,6 @@ export function scalePercent(temperature) {
 export function effectiveTarget(target, offset) {
   if (!isNumber(target) || !isNumber(offset)) return null;
   return Math.round((target - offset) * 100) / 100;
-}
-
-/** Border color for a current temperature as #rrggbb, interpolated; null without a value. */
-export function frameColor(temperature) {
-  if (!isNumber(temperature)) return null;
-  const stops = FRAME_STOPS;
-  let rgb = stops[stops.length - 1][1];
-  if (temperature <= stops[0][0]) {
-    rgb = stops[0][1];
-  } else {
-    for (let index = 1; index < stops.length; index += 1) {
-      const [upper, upperRgb] = stops[index];
-      if (temperature <= upper) {
-        const [lower, lowerRgb] = stops[index - 1];
-        const ratio = (temperature - lower) / (upper - lower);
-        rgb = lowerRgb.map((channel, i) => Math.round(channel + (upperRgb[i] - channel) * ratio));
-        break;
-      }
-    }
-  }
-  return `#${rgb.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
 }
 
 /**
@@ -134,7 +101,7 @@ export function formatCountdown(milliseconds) {
   return `${pad(Math.floor(seconds / 3600))}:${pad(Math.floor(seconds / 60) % 60)}:${pad(seconds % 60)}`;
 }
 
-/** The range of the "Kurz wärmer" slider from what a raise starts from, null without a value. */
+/** The range of the boost slider from what a raise starts from, null without a value. */
 export function sliderRange(target, maxTemp = ABSOLUTE_MAX_TEMP) {
   if (!isNumber(target)) return null;
   const limit = Math.min(isNumber(maxTemp) ? maxTemp : ABSOLUTE_MAX_TEMP, ABSOLUTE_MAX_TEMP);
@@ -562,12 +529,13 @@ export function sidebarHidden(hass) {
 
 const TEXTS = {
   de: {
-    rooms: "Räume",
-    pro: "Räume PRO",
-    timelapse: "Zeitraffer",
+    title: "Heizung",
+    rooms: "Übersicht",
+    pro: "Details",
+    timelapse: "Verlauf",
     config: "Konfiguration",
-    compact: "Kompakt",
-    expert: "Experte",
+    compact: "Einfach",
+    expert: "Erweitert",
     menu: "Menü",
     home: "Home Assistant",
     viewMode: "Ansicht",
@@ -601,7 +569,7 @@ const TEXTS = {
     deviation: "Regelabweichung",
     output: "Ausgang",
     returnFlow: "Rücklauf",
-    raise: "Kurz wärmer",
+    raise: "Boost",
     after: "Danach:",
     afterAt: (temperature, time) => `${temperature} um ${time}`,
     afterAtDay: (temperature, day, time) => `${temperature} ${day} um ${time}`,
@@ -618,8 +586,8 @@ const TEXTS = {
     maxReached: "Die Höchsttemperatur ist erreicht.",
     raiseLeft: "noch ca.",
     raiseOverdue: "Geplantes Ende vorbei, Controme meldet den Wert noch.",
-    raiseRunning: "Kurz wärmer läuft",
-    raiseReset: "Kurz wärmer beenden",
+    raiseRunning: "Boost läuft",
+    raiseReset: "Boost beenden",
     raiseEdit: "Dauer ändern",
     raiseKeep: "Dauerhaft übernehmen",
     confirmReset: (room, temperature) => `${room} zurück auf ${temperature}?`,
@@ -627,7 +595,7 @@ const TEXTS = {
     reviewTitle: "Rückblick",
     reviewSubtitle: "Die letzten 48 Stunden dieses Raums",
     reviewOpen: "Rückblick öffnen",
-    reviewBack: "Räume PRO",
+    reviewBack: "Details",
     roomMissing: "Diesen Raum gibt es nicht mehr.",
     valve: "Ventil",
     legendHeating: "Ventil offen",
@@ -670,15 +638,16 @@ const TEXTS = {
     scheduleSavePush: (count) => `Speichern für ${count} Räume`,
     scheduleImported: (room) => `Schaltzeiten aus ${room} übernommen, noch nicht gespeichert.`,
     schedulePushFailed: (rooms) => `Hier gespeichert, aber nicht übertragen auf: ${rooms}`,
-    scheduleHint: "Zu jeder Schaltzeit wird die Solltemperatur dauerhaft gesetzt. Läuft gerade „Kurz wärmer“, gilt der neue Wert danach. Schaltzeiten während eines Neustarts von Home Assistant werden nicht nachgeholt. Ein Zeitprogramm in Controme für diesen Raum bitte abschalten.",
+    scheduleHint: "Zu jeder Schaltzeit wird die Solltemperatur dauerhaft gesetzt. Läuft gerade ein Boost, gilt der neue Wert danach. Schaltzeiten während eines Neustarts von Home Assistant werden nicht nachgeholt. Ein Zeitprogramm in Controme für diesen Raum bitte abschalten.",
   },
   en: {
-    rooms: "Rooms",
-    pro: "Rooms PRO",
-    timelapse: "Time-lapse",
+    title: "Heating",
+    rooms: "Overview",
+    pro: "Details",
+    timelapse: "History",
     config: "Configuration",
-    compact: "Compact",
-    expert: "Expert",
+    compact: "Simple",
+    expert: "Advanced",
     menu: "Menu",
     home: "Home Assistant",
     viewMode: "View",
@@ -712,7 +681,7 @@ const TEXTS = {
     deviation: "Control deviation",
     output: "Output",
     returnFlow: "Return",
-    raise: "Briefly warmer",
+    raise: "Boost",
     after: "Then:",
     afterAt: (temperature, time) => `${temperature} at ${time}`,
     afterAtDay: (temperature, day, time) => `${temperature} ${day} at ${time}`,
@@ -729,8 +698,8 @@ const TEXTS = {
     maxReached: "The maximum temperature is reached.",
     raiseLeft: "about",
     raiseOverdue: "The planned end has passed, Controme still reports the value.",
-    raiseRunning: "Briefly warmer is running",
-    raiseReset: "End briefly warmer",
+    raiseRunning: "Boost is running",
+    raiseReset: "End boost",
     raiseEdit: "Change duration",
     raiseKeep: "Keep permanently",
     confirmReset: (room, temperature) => `${room} back to ${temperature}?`,
@@ -738,7 +707,7 @@ const TEXTS = {
     reviewTitle: "Review",
     reviewSubtitle: "The last 48 hours of this room",
     reviewOpen: "Open review",
-    reviewBack: "Rooms PRO",
+    reviewBack: "Details",
     roomMissing: "This room no longer exists.",
     valve: "Valve",
     legendHeating: "Valve open",
@@ -781,7 +750,7 @@ const TEXTS = {
     scheduleSavePush: (count) => `Save for ${count} rooms`,
     scheduleImported: (room) => `Switching points taken from ${room}, not saved yet.`,
     schedulePushFailed: (rooms) => `Saved here, but not pushed to: ${rooms}`,
-    scheduleHint: "At every switching point the target temperature is set permanently. While \"Briefly warmer\" runs, the new value applies afterwards. Switching points during a restart of Home Assistant are not caught up. Please switch off a schedule in Controme for this room.",
+    scheduleHint: "At every switching point the target temperature is set permanently. While a boost runs, the new value applies afterwards. Switching points during a restart of Home Assistant are not caught up. Please switch off a schedule in Controme for this room.",
   },
 };
 
@@ -837,7 +806,7 @@ const ROOM_ICON_COLORS = {
   shoe: "#9a6fd0",
   brick: "#f0a92e",
   dots: "#8a8e91",
-  homeThermometer: "#009aaf",
+  homeThermometer: "#5b7fd6",
 };
 
 const roomIconTile = (room) => {
@@ -893,67 +862,65 @@ const BASE_CSS = `
 :host {
   display: block;
   height: 100%;
-  --bg: #f8fafc;
-  --surface: #ffffff;
-  --line: #e5e7e9;
-  --line-soft: #eef0f2;
-  --text: #1a1e1f;
-  --text-2: #67686d;
-  --text-3: #9b9d9f;
-  --nav: #37393b;
-  --nav-icon: #5f6264;
-  --nav-active-bg: #edf7fb;
-  --nav-marker: #0098ac;
-  --accent: #009aaf;
-  --accent-dark: #008881;
-  --accent-text: #068386;
-  --heat: #e81773;
-  --toggle-bg: #f3f5f7;
-  --toggle-on: #ffffff;
-  --track: #e5e7e9;
-  --track-line: #d3d5d7;
-  --fill: #b0b3b2;
-  --bar: #a5a7a7;
-  --bar-line: #e6e8e8;
-  --band: #d2eff3;
-  --soll: #4a5053;
+  --bg: var(--primary-background-color, #f4f5f7);
+  --surface: var(--card-background-color, #ffffff);
+  --line: var(--divider-color, #dfe2e6);
+  --line-soft: color-mix(in srgb, var(--line) 60%, transparent);
+  --text: var(--primary-text-color, #1c1f23);
+  --text-2: var(--secondary-text-color, #5f6670);
+  --text-3: color-mix(in srgb, var(--text-2) 75%, transparent);
+  --nav: var(--text);
+  --accent: var(--primary-color, #3d6fd8);
+  --nav-active-bg: color-mix(in srgb, var(--accent) 14%, transparent);
+  --accent-dark: color-mix(in srgb, var(--accent) 68%, black);
+  --accent-text: color-mix(in srgb, var(--accent) 58%, var(--text));
+  --on-accent: #ffffff;
+  --heat: var(--state-climate-heat-color, #f57c00);
+  --toggle-bg: color-mix(in srgb, var(--text) 7%, transparent);
+  --toggle-on: var(--surface);
+  --track: color-mix(in srgb, var(--text) 12%, transparent);
+  --track-line: color-mix(in srgb, var(--text) 20%, transparent);
+  --fill: var(--accent);
+  --bar: color-mix(in srgb, var(--text) 40%, transparent);
+  --bar-line: color-mix(in srgb, var(--text) 12%, transparent);
+  --band: color-mix(in srgb, var(--accent) 22%, transparent);
+  --soll: var(--text);
   --handle: #ffffff;
   --shadow: rgba(26, 30, 31, 0.14);
-  --danger: #b3261e;
-  --tint-heat: #fdecf3;
-  --tint-cool: #e4f5f7;
+  --danger: var(--error-color, #b3261e);
+  --tint-heat: color-mix(in srgb, var(--heat) 16%, var(--surface));
+  --tint-cool: color-mix(in srgb, var(--accent) 12%, var(--surface));
   color-scheme: light;
 }
 :host([dark]) {
-  --bg: #14181b;
-  --surface: #1c2125;
-  --line: #2e353a;
-  --line-soft: #272d32;
-  --text: #e9edef;
-  --text-2: #a9afb4;
-  --text-3: #7f868c;
-  --nav: #d6dadd;
-  --nav-icon: #a9afb4;
-  --nav-active-bg: #12313a;
-  --nav-marker: #22b5ca;
-  --accent: #22b5ca;
-  --accent-dark: #0f9a93;
-  --accent-text: #45c6d6;
-  --heat: #f0408c;
-  --toggle-bg: #2a3035;
-  --toggle-on: #3a4248;
-  --track: #333a40;
-  --track-line: #454d53;
-  --fill: #79828a;
-  --bar: #808a92;
-  --bar-line: #39414a;
-  --band: #164a55;
-  --soll: #e9edef;
+  --bg: var(--primary-background-color, #111318);
+  --surface: var(--card-background-color, #1c1f26);
+  --line: var(--divider-color, #2d323b);
+  --line-soft: color-mix(in srgb, var(--line) 60%, transparent);
+  --text: var(--primary-text-color, #e6e9ee);
+  --text-2: var(--secondary-text-color, #a3aab5);
+  --text-3: color-mix(in srgb, var(--text-2) 75%, transparent);
+  --nav: var(--text);
+  --accent: var(--primary-color, #7aa2f7);
+  --nav-active-bg: color-mix(in srgb, var(--accent) 14%, transparent);
+  --accent-dark: color-mix(in srgb, var(--accent) 68%, black);
+  --accent-text: color-mix(in srgb, var(--accent) 78%, var(--text));
+  --on-accent: #ffffff;
+  --heat: var(--state-climate-heat-color, #ff9d3b);
+  --toggle-bg: color-mix(in srgb, var(--text) 7%, transparent);
+  --toggle-on: color-mix(in srgb, var(--text) 18%, var(--surface));
+  --track: color-mix(in srgb, var(--text) 12%, transparent);
+  --track-line: color-mix(in srgb, var(--text) 20%, transparent);
+  --fill: var(--accent);
+  --bar: color-mix(in srgb, var(--text) 40%, transparent);
+  --bar-line: color-mix(in srgb, var(--text) 12%, transparent);
+  --band: color-mix(in srgb, var(--accent) 22%, transparent);
+  --soll: var(--text);
   --handle: #e9edef;
   --shadow: rgba(0, 0, 0, 0.45);
-  --danger: #f2877f;
-  --tint-heat: #3a1f2d;
-  --tint-cool: #14343b;
+  --danger: var(--error-color, #f2877f);
+  --tint-heat: color-mix(in srgb, var(--heat) 16%, var(--surface));
+  --tint-cool: color-mix(in srgb, var(--accent) 12%, var(--surface));
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
@@ -969,91 +936,37 @@ a { color: inherit; text-decoration: none; }
   height: calc(100dvh - var(--safe-area-inset-top, 0px) - var(--safe-area-inset-bottom, 0px));
   background: var(--bg);
   color: var(--text);
-  font-family: "Source Sans 3", "Source Sans Pro", var(--ha-font-family-body, Roboto), sans-serif;
+  font-family: var(--ha-font-family-body, Roboto, "Segoe UI", system-ui, sans-serif);
   font-size: 14px;
   line-height: 1.3;
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
 }
-.rail {
-  position: absolute;
-  inset: 0 auto 0 0;
-  z-index: 2;
-  width: 6px;
-  background: linear-gradient(180deg, #019ab4 0%, #665284 50%, #c9065f 100%);
-}
-.sidebar {
-  flex: 0 0 260px;
-  display: flex;
-  flex-direction: column;
-  background: var(--surface);
-  border-right: 1px solid var(--line);
-}
-.brand {
-  flex: 0 0 56px;
-  display: flex;
-  align-items: center;
-  padding-left: 24px;
-  border-bottom: 1px solid var(--line);
-  color: #8a8c8e;
-  font-size: 18px;
-  font-weight: 600;
-  letter-spacing: 0.1px;
-}
-.nav { flex: 1 1 auto; padding: 12px 12px 0 12px; overflow-y: auto; }
-.nav-item {
-  position: relative;
-  display: flex;
-  align-items: center;
-  width: 235px;
-  height: 44px;
-  margin-bottom: 4px;
-  padding: 0 11px 0 13px;
-  border-radius: 8px;
-  color: var(--nav);
-  font-size: 14px;
-  font-weight: 500;
-}
-.nav-item svg.nav-svg, .nav-item .nav-icon { flex: 0 0 22px; width: 22px; height: 22px; color: var(--nav-icon); }
-.nav-item .nav-label { flex: 1 1 auto; padding-left: 15px; text-align: left; }
-.nav-item:hover { background: var(--toggle-bg); }
-.nav-item[aria-current="page"] {
-  padding-left: 16px;
-  background: var(--nav-active-bg);
-  color: var(--accent-text);
-}
-.nav-item[aria-current="page"] .nav-icon { color: var(--accent-text); }
-.nav-item[aria-current="page"]::before {
-  content: "";
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 3px;
-  border-radius: 8px 0 0 8px;
-  background: var(--nav-marker);
-}
-.side-foot { flex: 0 0 auto; border-top: 1px solid var(--line); }
-.side-link {
-  display: flex;
-  align-items: center;
-  height: 62px;
-  padding-left: 21px;
-  color: var(--nav);
-  font-size: 14px;
-  font-weight: 500;
-}
-.side-link .nav-icon { flex: 0 0 22px; width: 22px; height: 22px; margin-right: 15px; color: var(--nav-icon); }
 .column { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
 .topbar {
-  flex: 0 0 56px;
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
-  padding: 0 24px 0 16px;
+  gap: 0 8px;
+  min-height: 56px;
+  padding: 0 12px 0 20px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
-.menu-button { display: none; flex: 0 0 44px; width: 44px; height: 44px; padding: 10px; color: var(--nav-icon); }
-.topbar-title { display: none; font-size: 16px; font-weight: 600; color: var(--text); }
+.menu-button { display: none; flex: 0 0 44px; width: 44px; height: 44px; padding: 10px; color: var(--text-2); }
+.topbar-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 20px; font-weight: 500; color: var(--text); }
 .spacer { flex: 1 1 auto; }
+.tabs { display: flex; flex: 0 0 auto; align-self: stretch; gap: 4px; margin-left: 16px; }
+.tab {
+  min-height: 56px;
+  padding: 0 14px;
+  border-top: 2px solid transparent;
+  border-bottom: 2px solid transparent;
+  color: var(--text-2);
+  font-weight: 500;
+}
+.tab:hover { color: var(--text); }
+.tab[aria-current="page"] { color: var(--accent-text); border-bottom-color: var(--accent); }
 .mode-toggle {
   display: flex;
   height: 32px;
@@ -1063,170 +976,94 @@ a { color: inherit; text-decoration: none; }
   font-size: 12px;
   font-weight: 500;
 }
-.mode-toggle button {
-  min-width: 60px;
-  padding: 0 10px;
-  border-radius: 14px;
-  color: var(--text-2);
-}
+.mode-toggle button { min-width: 60px; padding: 0 10px; border-radius: 14px; color: var(--text-2); }
 .mode-toggle button[aria-pressed="true"] {
   background: var(--toggle-on);
   color: var(--text);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
 }
-.avatar {
-  flex: 0 0 32px;
-  width: 32px;
-  height: 32px;
-  margin-left: 61px;
-  border-radius: 50%;
-  background: var(--accent-dark);
-  color: #ffffff;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 32px;
-  text-align: center;
-}
-.tabs { display: none; }
+.top-link { flex: 0 0 40px; width: 40px; height: 40px; padding: 9px; border-radius: 50%; color: var(--text-2); }
+.top-link:hover { background: var(--toggle-bg); }
 .main { flex: 1 1 auto; min-height: 0; overflow-y: auto; container-type: inline-size; }
 .empty { padding: 48px 24px; text-align: center; color: var(--text-2); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-/* Below 768 px, or when Home Assistant reports a narrow layout: tabs instead of the sidebar */
+/* Below 768 px, or when Home Assistant reports a narrow layout: the views move to their own row */
 @media (max-width: 767px) {
-  .sidebar { display: none; }
-  .rail { display: none; }
   .menu-button { display: block; }
-  .topbar { padding: 0 12px 0 4px; }
-  .topbar-title { display: block; }
-  .avatar { margin-left: 12px; }
-  .tabs { display: flex; }
+  .topbar { flex-wrap: wrap; padding: 0 8px 0 4px; }
+  .tabs { order: 9; flex: 1 0 100%; margin: 0; overflow-x: auto; overflow-y: hidden; border-top: 1px solid var(--line); }
+  .tab { flex: 1 0 auto; min-height: 44px; }
+  .top-home { display: none; }
 }
-:host([narrow]) .sidebar, :host([narrow]) .rail { display: none; }
 :host([narrow]) .menu-button { display: block; }
-:host([narrow]) .topbar { padding: 0 12px 0 4px; }
-:host([narrow]) .topbar-title { display: block; }
-:host([narrow]) .avatar { margin-left: 12px; }
-:host([narrow]) .tabs { display: flex; }
+:host([narrow]) .topbar { flex-wrap: wrap; padding: 0 8px 0 4px; }
+:host([narrow]) .tabs { order: 9; flex: 1 0 100%; margin: 0; overflow-x: auto; overflow-y: hidden; border-top: 1px solid var(--line); }
+:host([narrow]) .tab { flex: 1 0 auto; min-height: 44px; }
+/* The menu button already leads to Home Assistant there */
+:host([narrow]) .top-home { display: none; }
+:host([sidebar-hidden]) .top-home { display: block; }
 /* A hidden Home Assistant sidebar is only reachable through the menu button */
 :host([sidebar-hidden]) .menu-button { display: block; }
 :host([sidebar-hidden]) .topbar { padding-left: 4px; }
-.tabs {
-  overflow-y: hidden;
-  flex: 0 0 45px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--line);
-  overflow-x: auto;
-}
-.tab {
-  flex: 1 0 auto;
-  min-height: 44px;
-  padding: 0 14px;
-  color: var(--text-2);
-  font-weight: 500;
-  border-bottom: 2px solid transparent;
-}
-.tab[aria-current="page"] { color: var(--accent-text); border-bottom-color: var(--nav-marker); }
 `;
 
 const ROOMS_CSS = `
-.page-rooms { max-width: 1504px; margin: 0 auto; padding: 17px 24px 40px; }
-.floor + .floor { margin-top: 39px; }
-.floor-head {
-  display: flex;
-  align-items: center;
-  height: 44px;
-  border-bottom: 1px solid var(--line);
-  padding-bottom: 12px;
-}
+.page-rooms { max-width: 1400px; margin: 0 auto; padding: 16px 20px 40px; }
+.floor + .floor { margin-top: 28px; }
+.floor-head { display: flex; align-items: center; min-height: 40px; }
 .floor-title {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   height: 32px;
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--nav);
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--text-2);
 }
 .floor-title svg { width: 16px; height: 16px; color: var(--text-3); transition: transform 0.15s; }
 .floor-title[aria-expanded="false"] svg { transform: rotate(-90deg); }
-.floor-action { width: 32px; height: 32px; padding: 7px; color: var(--text-2); border-radius: 6px; }
+.floor-action { width: 32px; height: 32px; padding: 7px; color: var(--text-2); border-radius: 50%; }
 .floor-action:hover { background: var(--toggle-bg); }
 .room-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 25px 24px;
-  margin-top: 27px;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+  margin-top: 8px;
 }
 .room-card {
   position: relative;
-  min-height: 226px;
-  padding: 24px;
-  border: 1px solid var(--frame, var(--line));
-  border-radius: 14px;
+  padding: 14px 8px 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--ha-card-border-radius, 12px);
   background: var(--surface);
-  transition: box-shadow 0.15s;
 }
-.room-card:hover { box-shadow: 0 6px 16px var(--shadow); }
-:host([dark]) .room-card { border-color: color-mix(in srgb, var(--frame, var(--line)) 75%, white); }
-.room-card.is-expanded { min-height: 356px; }
+.room-card.is-expanded { padding-bottom: 18px; }
 /* A closed card keeps its own height next to an open one, open cards in a row stay equal */
 .room-card:not(.is-expanded) { align-self: start; }
 .room-card.is-unavailable { border-style: dashed; }
-.card-head { display: flex; align-items: center; min-height: 50px; padding-right: 32px; }
+.room-card.is-unavailable .card-current { color: var(--text-3); }
+.card-head { display: flex; align-items: center; gap: 12px; min-height: 44px; }
 .tile {
-  flex: 0 0 50px;
-  width: 50px;
-  height: 50px;
-  padding: 10px;
-  border: 1px solid var(--line-soft);
-  border-radius: 10px;
-  background: var(--surface);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+  padding: 9px;
+  border-radius: 50%;
+  background: color-mix(in srgb, currentColor 16%, transparent);
 }
-.card-name {
-  min-width: 0;
-  padding-left: 12px;
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--nav);
-  overflow-wrap: anywhere;
-}
-.card-toggle {
-  position: absolute;
-  top: 18px;
-  right: 14px;
-  width: 44px;
-  height: 44px;
-  padding: 10px;
-  color: var(--text-3);
-  border-radius: 8px;
-}
-.values {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-end;
-  min-height: 92px;
-  margin-top: 18px;
-  padding: 15px 17px 13px;
-  border: 1px solid var(--line-soft);
-  border-radius: 12px;
-  background: var(--bg);
-}
-.value-label {
-  display: block;
-  font-size: 12px;
-  font-weight: 500;
-  letter-spacing: 0.8px;
-  text-transform: uppercase;
-  color: var(--text-2);
-}
-.value-target { text-align: right; }
-.value-big { display: block; margin-top: 3px; font-size: 36px; font-weight: 400; line-height: 42px; color: var(--text); }
-.value-small { display: block; margin-top: 3px; font-size: 24px; font-weight: 400; line-height: 42px; color: var(--text); }
-.card-note { margin-top: 35px; text-align: center; color: var(--text-2); }
-.card-note strong { display: block; color: var(--text); font-size: 14px; font-weight: 600; line-height: 18px; }
-.card-note span { display: block; margin-top: 9px; font-size: 14px; line-height: 18px; }
-.slider { position: relative; height: 26px; margin-top: 38px; border-radius: 13px; }
+.card-title { flex: 1 1 auto; min-width: 0; }
+.card-name { display: block; font-size: 16px; font-weight: 500; color: var(--text); overflow-wrap: anywhere; }
+.card-target { display: block; margin-top: 2px; font-size: 13px; color: var(--text-2); }
+.card-current { flex: 0 0 auto; font-size: 28px; font-weight: 400; line-height: 32px; color: var(--text); font-variant-numeric: tabular-nums; }
+.card-toggle { position: relative; flex: 0 0 40px; width: 40px; height: 40px; padding: 9px; color: var(--text-2); border-radius: 50%; }
+.card-toggle:hover { background: var(--toggle-bg); }
+.card-body { padding-right: 8px; }
+.card-note { margin-top: 16px; text-align: center; color: var(--text-2); }
+.card-note strong { display: block; color: var(--text); font-size: 14px; font-weight: 500; line-height: 18px; }
+.card-note span { display: block; margin-top: 4px; font-size: 13px; line-height: 18px; }
+.slider-label { display: flex; justify-content: space-between; margin-top: 16px; font-size: 13px; color: var(--text-2); }
+.slider { position: relative; height: 26px; margin-top: 12px; border-radius: 13px; }
 .slider-track {
   position: absolute;
   inset: 10px 0 auto;
@@ -1260,13 +1097,13 @@ const ROOMS_CSS = `
 }
 .slider.is-dragging .slider-handle { cursor: grabbing; }
 .slider.is-locked .slider-handle { cursor: not-allowed; touch-action: auto; }
-.slider.is-locked .slider-handle::before { background: var(--track); box-shadow: none; }
+.slider.is-locked .slider-handle::before { background: color-mix(in srgb, var(--text) 12%, var(--surface)); box-shadow: none; }
 .slider.is-locked .slider-fill { opacity: 0.55; }
 .card-note .note-lock { display: inline-block; width: 14px; height: 14px; margin: 0 4px -2px 0; }
 .note-error strong { color: var(--danger); }
 .note-pending strong { color: var(--accent-text); }
-.duration { margin-top: 29px; text-align: center; }
-.duration-label { font-size: 14px; font-weight: 600; line-height: 18px; color: var(--text); }
+.duration { margin-top: 16px; text-align: center; }
+.duration-label { font-size: 13px; line-height: 18px; color: var(--text-2); }
 .duration-options { display: flex; justify-content: center; gap: 6px; margin-top: 6px; }
 .duration-options button {
   min-width: 52px;
@@ -1293,10 +1130,10 @@ const ROOMS_CSS = `
   font-size: 14px;
   font-weight: 600;
 }
-.confirm-yes { background: var(--accent-dark); color: #ffffff; }
+.confirm-yes { background: var(--accent-dark); color: var(--on-accent); }
 .confirm-no { border: 1px solid var(--line); color: var(--text-2); }
 .is-editing { color: var(--accent-text); }
-.schedule-row { display: flex; align-items: center; gap: 8px; margin-top: 22px; color: var(--text-2); font-size: 13px; }
+.schedule-row { display: flex; align-items: center; gap: 8px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line-soft); color: var(--text-2); font-size: 13px; }
 .schedule-row .schedule-icon { flex: 0 0 18px; width: 18px; height: 18px; color: var(--text-3); }
 .schedule-text { flex: 1 1 auto; min-width: 0; }
 .schedule-text strong { color: var(--text); font-weight: 600; }
@@ -1402,10 +1239,9 @@ const ROOMS_CSS = `
 .schedule-hint { margin-top: 16px; font-size: 13px; line-height: 18px; color: var(--text-2); }
 .schedule-error { margin-top: 12px; color: var(--danger); font-weight: 600; }
 .schedule-status { margin-top: 12px; color: var(--accent-text); font-weight: 600; }
-@container (max-width: 1239px) { .room-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @container (max-width: 639px) {
   .room-grid { grid-template-columns: minmax(0, 1fr); }
-  .page-rooms { padding: 8px 16px 32px; }
+  .page-rooms { padding: 8px 12px 32px; }
 }
 `;
 
@@ -1546,10 +1382,9 @@ const TIMELAPSE_CSS = `
 .review-chart svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .review-grid { position: absolute; left: 0; right: 0; height: 1px; background: var(--line-soft); }
 .review-grid span { position: absolute; left: -30px; top: -8px; width: 26px; text-align: right; font-size: 11px; color: var(--text-3); }
-.review-valves { fill: #fad2e5; stroke: none; }
-:host([dark]) .review-valves { fill: #5a2340; }
+.review-valves { fill: var(--tint-heat); stroke: none; }
 .review-line { fill: none; vector-effect: non-scaling-stroke; }
-.review-current { stroke: #009ab1; stroke-width: 2; }
+.review-current { stroke: var(--accent); stroke-width: 2; }
 .review-target { stroke: var(--soll); stroke-width: 1.5; }
 .review-cursor { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--text-2); pointer-events: none; }
 .review-axis { position: relative; height: 18px; margin: 4px 0 0 30px; }
@@ -1567,11 +1402,10 @@ const TIMELAPSE_CSS = `
   height: 81px;
   margin-top: 13px;
   padding: 0 14px 0 8px;
-  border: 1px solid #b8d4d2;
+  border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface);
 }
-:host([dark]) .player { border-color: #2b5a5f; }
 .play-button {
   flex: 0 0 40px;
   width: 40px;
@@ -1579,21 +1413,20 @@ const TIMELAPSE_CSS = `
   padding: 10px;
   border-radius: 50%;
   background: var(--accent-dark);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 .player-time {
   flex: 0 0 192px;
   padding-left: 12px;
-  color: var(--accent-dark);
+  color: var(--accent-text);
   font-size: 17px;
   font-weight: 600;
   white-space: nowrap;
 }
 .player-chart { position: relative; flex: 1 1 auto; min-width: 0; height: 70px; }
 .tl-area { position: absolute; inset: 15px 0 auto; height: 23px; }
-.tl-area svg { fill: #fad2e5; overflow: visible; }
-.tl-area .tl-area-line { fill: none; stroke: #eaa6c2; stroke-width: 1; vector-effect: non-scaling-stroke; }
-:host([dark]) .tl-area svg { fill: #5a2340; }
+.tl-area svg { fill: var(--tint-heat); overflow: visible; }
+.tl-area .tl-area-line { fill: none; stroke: color-mix(in srgb, var(--heat) 45%, var(--surface)); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .tl-progress {
   position: absolute;
   inset: 40px 0 auto;
@@ -1608,7 +1441,7 @@ const TIMELAPSE_CSS = `
   inset: 5px 0 auto;
   height: 6px;
   border-radius: 3px;
-  background: #e8e5eb;
+  background: var(--track);
 }
 :host([dark]) .tl-progress::before { background: var(--track); }
 .tl-progress-fill {
@@ -1617,7 +1450,7 @@ const TIMELAPSE_CSS = `
   left: 0;
   height: 6px;
   border-radius: 3px;
-  background: #009ab1;
+  background: var(--accent);
 }
 .tl-progress-handle {
   position: absolute;
@@ -1625,7 +1458,7 @@ const TIMELAPSE_CSS = `
   width: 16px;
   height: 16px;
   margin-left: -8px;
-  border: 2px solid #007f92;
+  border: 2px solid var(--accent);
   border-radius: 50%;
   background: #ffffff;
 }
@@ -1633,7 +1466,7 @@ const TIMELAPSE_CSS = `
 .tl-axis span { position: absolute; transform: translateX(-50%); font-size: 10px; color: var(--text-3); white-space: nowrap; }
 .tl-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; margin-top: 9px; font-size: 11px; color: var(--text-2); }
 .tl-legend span { display: flex; align-items: center; gap: 5px; }
-.legend-actual { width: 18px; height: 5px; border-radius: 3px; background: #4fb8c5; }
+.legend-actual { width: 18px; height: 5px; border-radius: 3px; background: var(--accent); }
 .legend-target { width: 2px; height: 11px; background: var(--soll); }
 .legend-valve { width: 6px; height: 12px; border: 1px solid var(--heat); border-radius: 2px; background: linear-gradient(0deg, var(--heat) 60%, transparent 60%); }
 .tl-message { margin-top: 10px; padding: 8px 12px; border-radius: 8px; background: var(--nav-active-bg); color: var(--text); font-size: 13px; }
@@ -1643,7 +1476,7 @@ const TIMELAPSE_CSS = `
   font-weight: 500;
   letter-spacing: 1.2px;
   text-transform: uppercase;
-  color: #9c9c9e;
+  color: var(--text-3);
 }
 .tl-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
 .tl-card {
@@ -1683,9 +1516,10 @@ const TIMELAPSE_CSS = `
 const TOUCH_CSS = `
 @media (max-width: 869px), (pointer: coarse) {
   .mode-toggle button, .floor-title, .floor-action, .play-button, .tl-link,
-  .duration-options button, .confirm-actions button { position: relative; }
+  .duration-options button, .confirm-actions button, .top-link { position: relative; }
   .mode-toggle button::after, .floor-title::after, .floor-action::after, .play-button::after,
-  .tl-link::after, .duration-options button::after, .confirm-actions button::after, .tl-progress::after {
+  .tl-link::after, .duration-options button::after, .confirm-actions button::after, .tl-progress::after,
+  .top-link::after, .card-toggle::after {
     content: "";
     position: absolute;
   }
@@ -1694,6 +1528,7 @@ const TOUCH_CSS = `
   .floor-title::after { inset: -6px 0; }
   .floor-action::after { inset: -6px; }
   .play-button::after { inset: -2px; }
+  .top-link::after, .card-toggle::after { inset: -2px; }
   .tl-link::after { inset: -15px -6px; }
   .duration-options button::after { inset: -9px 0; }
   .confirm-actions button::after { inset: -4px 0; }
@@ -1874,7 +1709,8 @@ export class ContromePanel extends Base {
   _viewFromRoute(route) {
     const segment = String(route?.path ?? "").replace(/^\/+/, "").split("/")[0];
     const match = Object.entries(ROUTE_SEGMENTS).find(([, value]) => value === segment);
-    return match ? match[0] : VIEW_ROOMS;
+    // Links from before the views were renamed still open their view
+    return match ? match[0] : OLD_ROUTE_SEGMENTS[segment] ?? VIEW_ROOMS;
   }
 
   /** The compact mode only has the room view. */
@@ -2009,46 +1845,28 @@ export class ContromePanel extends Base {
     const texts = this._texts();
     const view = this._activeView();
     const views = this._mode === MODE_COMPACT ? [VIEW_ROOMS] : [VIEW_ROOMS, VIEW_PRO, VIEW_TIMELAPSE];
-    const navIcons = { [VIEW_ROOMS]: "grid", [VIEW_PRO]: "list", [VIEW_TIMELAPSE]: "history" };
     const current = (name) => (name === view || (view === VIEW_ROOM && name === VIEW_PRO) ? ' aria-current="page"' : "");
-    const nav = views
-      .map(
-        (name) => `<button type="button" class="nav-item" data-action="navigate" data-view="${name}"${current(name)}>
-          <span class="nav-icon">${icon(navIcons[name])}</span>
-          <span class="nav-label">${escapeHtml(texts[name])}</span>
-        </button>`
-      )
-      .join("");
     const tabs = views
       .map(
         (name) => `<button type="button" class="tab" data-action="navigate" data-view="${name}"${current(name)}>${escapeHtml(texts[name])}</button>`
       )
       .join("");
     const user = this._hass.user;
-    const initial = user?.name ? escapeHtml(user.name.trim().charAt(0).toUpperCase()) : "";
     const pressed = (mode) => (this._mode === mode ? "true" : "false");
     return `<div class="app">
-      <div class="rail"></div>
-      <aside class="sidebar">
-        <div class="brand">Controme</div>
-        <nav class="nav" aria-label="Controme">${nav}</nav>
-        <div class="side-foot">
-          ${user?.is_admin ? `<a class="side-link" href="${CONFIG_PATH}" data-action="open-config"><span class="nav-icon">${icon("cog")}</span>${escapeHtml(texts.config)}</a>` : ""}
-          <a class="side-link" href="${HOME_PATH}" data-action="open-home"><span class="nav-icon">${icon("homeAssistant")}</span>${escapeHtml(texts.home)}</a>
-        </div>
-      </aside>
       <div class="column">
         <header class="topbar">
           <button type="button" class="menu-button" data-action="toggle-menu" aria-label="${escapeHtml(texts.menu)}">${icon("menu")}</button>
-          <span class="topbar-title">Controme</span>
+          <span class="topbar-title">${escapeHtml(texts.title)}</span>
+          ${views.length > 1 ? `<nav class="tabs" aria-label="${escapeHtml(texts.title)}">${tabs}</nav>` : ""}
           <span class="spacer"></span>
           <div class="mode-toggle" role="group" aria-label="${escapeHtml(texts.viewMode)}">
             <button type="button" data-action="mode" data-mode="${MODE_COMPACT}" aria-pressed="${pressed(MODE_COMPACT)}">${escapeHtml(texts.compact)}</button>
             <button type="button" data-action="mode" data-mode="${MODE_EXPERT}" aria-pressed="${pressed(MODE_EXPERT)}">${escapeHtml(texts.expert)}</button>
           </div>
-          ${initial ? `<div class="avatar" aria-hidden="true">${initial}</div>` : ""}
+          ${user?.is_admin ? `<a class="top-link" href="${CONFIG_PATH}" data-action="open-config" aria-label="${escapeHtml(texts.config)}" title="${escapeHtml(texts.config)}">${icon("cog")}</a>` : ""}
+          <a class="top-link top-home" href="${HOME_PATH}" data-action="open-home" aria-label="${escapeHtml(texts.home)}" title="${escapeHtml(texts.home)}">${icon("homeAssistant")}</a>
         </header>
-        <nav class="tabs" aria-label="Controme">${tabs}</nav>
         <main class="main">${this._renderView(view)}</main>
       </div>
       ${this._scheduleDialog()}
@@ -2253,19 +2071,21 @@ export class ContromePanel extends Base {
   _roomCard(room) {
     const texts = this._texts();
     const expanded = this._isExpanded(room);
-    const frame = room.available ? frameColor(room.current) : null;
     const classes = ["room-card", expanded ? "is-expanded" : "", room.available ? "" : "is-unavailable"];
-    return `<article class="${classes.join(" ").trim()}"${frame ? ` style="--frame:${frame}"` : ""}>
-      <div class="card-head">${roomIconTile(room)}<span class="card-name">${escapeHtml(room.name)}</span></div>
-      <button type="button" class="card-toggle" data-action="toggle-card" data-room="${escapeHtml(room.key)}"
-        aria-expanded="${expanded ? "true" : "false"}" aria-label="${escapeHtml(expanded ? texts.collapse : texts.expand)}">
-        ${icon(expanded ? "chevronUp" : "chevronDown")}
-      </button>
-      <div class="values">
-        <div><span class="value-label">${escapeHtml(texts.current)}</span><span class="value-big">${degrees(room.current)}</span></div>
-        <div class="value-target"><span class="value-label">${escapeHtml(texts.target)}</span><span class="value-small">${this._targetText(room)}</span></div>
+    return `<article class="${classes.join(" ").trim()}">
+      <div class="card-head">
+        ${roomIconTile(room)}
+        <div class="card-title">
+          <span class="card-name">${escapeHtml(room.name)}</span>
+          <span class="card-target">${escapeHtml(texts.target)} <span class="card-target-value">${this._targetText(room) || "–"}</span></span>
+        </div>
+        <span class="card-current"><span class="sr">${escapeHtml(texts.current)} </span>${degrees(room.current) || "–"}</span>
+        <button type="button" class="card-toggle" data-action="toggle-card" data-room="${escapeHtml(room.key)}"
+          aria-expanded="${expanded ? "true" : "false"}" aria-label="${escapeHtml(`${room.name}: ${expanded ? texts.collapse : texts.expand}`)}">
+          ${icon(expanded ? "chevronUp" : "chevronDown")}
+        </button>
       </div>
-      ${expanded ? this._cardControls(room) : ""}
+      ${expanded ? `<div class="card-body">${this._cardControls(room)}</div>` : ""}
     </article>`;
   }
 
@@ -2624,7 +2444,8 @@ export class ContromePanel extends Base {
     const usable = allowed && range.max > range.min && (state.phase === "idle" || state.phase === "drag" || state.phase === "confirm" || state.phase === "error");
     const ratio = ratioFromValue(value, range);
     const label = allowed ? `${room.name}: ${texts.raise}` : `${room.name}: ${texts.readOnly}`;
-    return `<div class="slider${usable ? "" : " is-locked"}" data-room="${escapeHtml(room.climateId)}">
+    const ends = `<div class="slider-label"><span>${escapeHtml(texts.raise)}</span><span>${degrees(range.min)} – ${degrees(range.max)}</span></div>`;
+    return `${allowed && range.max > range.min ? ends : ""}<div class="slider${usable ? "" : " is-locked"}" data-room="${escapeHtml(room.climateId)}">
       <div class="slider-track"><div class="slider-fill" style="width:calc(13px + (100% - 26px) * ${ratio.toFixed(4)})"></div></div>
       <div class="slider-handle" role="slider" tabindex="${usable ? "0" : "-1"}" data-role="handle"
         style="left:calc((100% - 26px) * ${ratio.toFixed(4)})"
@@ -2904,7 +2725,7 @@ export class ContromePanel extends Base {
     return rows.join("");
   }
 
-  /** One room: its current values as in Rooms PRO and below them the last 48 hours. */
+  /** One room: its current values as in Details and below them the last 48 hours. */
   _renderReview(rooms) {
     const texts = this._texts();
     const back = `<a class="tl-link" href="#" data-action="navigate" data-view="${VIEW_PRO}">‹ ${escapeHtml(texts.reviewBack)}</a>`;
@@ -3368,8 +3189,8 @@ export class ContromePanel extends Base {
     handle.setAttribute("aria-valuenow", String(value));
     handle.setAttribute("aria-valuetext", degrees(value));
     slider.querySelector(".slider-fill").style.width = `calc(13px + (100% - 26px) * ${ratio})`;
-    const target = slider.closest(".room-card").querySelector(".value-small");
-    target.innerHTML = `<span class="is-editing">${degrees(value)}</span>`;
+    const target = slider.closest(".room-card").querySelector(".card-target-value");
+    if (target) target.innerHTML = `<span class="is-editing">${degrees(value)}</span>`;
   }
 
   _onPointerUp(event) {
