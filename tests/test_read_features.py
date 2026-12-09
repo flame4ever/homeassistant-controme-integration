@@ -44,6 +44,41 @@ class FakeCoordinator:
         pass
 
 
+class FakeEntityRegistry:
+    """The entity registry as far as the sensor setup uses it."""
+
+    def __init__(self, entries=()):
+        self.entries = list(entries)
+        self.updates = []
+
+    def async_update_entity(self, entity_id, **changes):
+        self.updates.append((entity_id, changes))
+        for registered in self.entries:
+            if registered.entity_id == entity_id:
+                registered.__dict__.update(changes)
+
+
+def registered(entity_id, disabled_by=None, entry_id="entry1", unique_id=None):
+    item = type("Registered", (), {})()
+    item.unique_id = unique_id or entity_id
+    item.entity_id, item.domain = entity_id, entity_id.split(".")[0]
+    item.disabled_by, item.config_entry_id = disabled_by, entry_id
+    return item
+
+
+def install_entity_registry(entries=()):
+    """Make the stubbed registry module return a fake with these entries."""
+    registry = FakeEntityRegistry(entries)
+    module = sys.modules["homeassistant.helpers.entity_registry"]
+    module.async_get = lambda _hass: registry
+    module.async_entries_for_config_entry = lambda _registry, entry_id: [
+        item for item in registry.entries if item.config_entry_id == entry_id]
+    return registry
+
+
+install_entity_registry()
+
+
 def make_entry():
     return type("Entry", (), {"data": {"api_url": BASE, "haus_id": "1", "user": "u",
                                        "password": "p"}, "options": {},
@@ -261,7 +296,7 @@ def test_valve_entity():
     assert description.native_unit_of_measurement == "%"
     assert description.state_class == "MEASUREMENT"
     assert description.icon == "mdi:valve"
-    assert description.entity_registry_enabled_default is False
+    assert description.entity_registry_enabled_default is True
     assert sensor.ContromeSensor._unrecorded_attributes == frozenset({"outputs", "last_transmission"})
     # /outs/ failed: no "ausgang" in the new data, so the sensor is unavailable
     coordinator.data = [{"id": 5, "raeume": [{"id": 3, "name": "Badezimmer"}]}]
@@ -338,7 +373,7 @@ def test_room_sensor_entities():
     assert humidity.entity_description.translation_key == "room_sensor"
     assert humidity.entity_description.device_class == "HUMIDITY"
     assert humidity.entity_description.native_unit_of_measurement == "%"
-    assert humidity.entity_description.entity_registry_enabled_default is False
+    assert humidity.entity_description.entity_registry_enabled_default is True
     assert humidity._attr_translation_placeholders == {"sensor": "LuftFeuchte Küche"}
     assert humidity._attr_native_value == 55.2
     assert humidity.extra_state_attributes["sensor_id"] == "26_8c_51_33_02_00_00_21"
@@ -347,7 +382,7 @@ def test_room_sensor_entities():
     assert temperature.entity_id == "sensor.controme_kuche_sensor_vsensor_2"
     assert temperature.entity_description.device_class == "TEMPERATURE"
     assert temperature.entity_description.native_unit_of_measurement == "CELSIUS"
-    assert temperature.entity_description.entity_registry_enabled_default is False
+    assert temperature.entity_description.entity_registry_enabled_default is True
     assert temperature._attr_native_value == 19.5
     assert any("Sensor 9" in message for message in LOGS.messages)
     assert any("LuftFeuchte doppelt" in message for message in LOGS.messages)
@@ -775,7 +810,7 @@ def test_output_sensors():
     assert description.translation_key == "output"
     assert description.native_unit_of_measurement == "%"
     assert description.state_class == "MEASUREMENT"
-    assert description.entity_registry_enabled_default is False
+    assert description.entity_registry_enabled_default is True
     # 0 is a value, non-numeric values make the sensor unavailable
     assert outputs["1_2_3_output_6"]._attr_native_value == 0.0 and outputs["1_2_3_output_6"].available
     assert not outputs["1_2_3_output_8"].available
@@ -896,6 +931,59 @@ def run(namespace):
             print(f"FAIL {name}: {type(err).__name__}: {err}")
     print(f"{len(tests) - failures - skipped}/{len(tests)} tests passed, {skipped} skipped")
     return failures
+
+
+def test_all_sensors_enabled_by_default():
+    """No sensor type is created disabled any more."""
+    assert all(description.entity_registry_enabled_default is True for description in sensor.SENSOR_TYPES)
+    assert all(item.entity_description.entity_registry_enabled_default is True
+               for item in collect_entities(snapshot_data()) if hasattr(item, "entity_description"))
+
+
+def test_setup_enables_sensors_the_integration_disabled():
+    """Sensors of earlier versions get enabled; what the user or a device switched off stays off."""
+    disabler = sys.modules["homeassistant.helpers.entity_registry"].RegistryEntryDisabler
+    entries = [
+        registered("sensor.controme_bad_valve", disabler.INTEGRATION),
+        registered("sensor.controme_bad_output_6", disabler.INTEGRATION),
+        registered("sensor.controme_bad_sensor_x", disabler.USER),
+        registered("sensor.controme_bad_sensor_y", disabler.DEVICE),
+        registered("sensor.controme_bad_temperature"),
+        registered("climate.controme_bad", disabler.INTEGRATION),
+        registered("sensor.controme_other_valve", disabler.INTEGRATION, entry_id="entry2"),
+        # A room that is gone: no sensor of this setup, it stays disabled
+        registered("sensor.controme_gone_valve", disabler.INTEGRATION),
+    ]
+    present = {item.unique_id for item in entries} - {"sensor.controme_gone_valve"}
+    registry = install_entity_registry(entries)
+    try:
+        entry = make_entry()
+        assert sensor.enable_default_disabled_sensors(None, entry, present) == [
+            "sensor.controme_bad_valve", "sensor.controme_bad_output_6"]
+        assert registry.updates == [
+            ("sensor.controme_bad_valve", {"disabled_by": None}),
+            ("sensor.controme_bad_output_6", {"disabled_by": None}),
+        ]
+        assert entries[-1].disabled_by is disabler.INTEGRATION
+        # A second start finds nothing to do
+        assert sensor.enable_default_disabled_sensors(None, entry, present) == []
+        assert len(registry.updates) == 2
+        # The setup of the platform enables its own sensors, by unique id, before it adds them
+        created = [item for item in collect_entities(snapshot_data()) if isinstance(item, sensor.ContromeSensor)]
+        valve = next(item for item in created if item._attr_unique_id.endswith("_valve"))
+        registry.entries.append(registered(valve.entity_id, disabler.INTEGRATION, unique_id=valve._attr_unique_id))
+        order = []
+        registry.async_update_entity = lambda entity_id, **changes: order.append(("enable", entity_id))
+        entry.runtime_data = FakeCoordinator(snapshot_data())
+        asyncio.run(sensor.async_setup_entry(None, entry, lambda items: order.append(("add", len(items)))))
+        assert order[0] == ("enable", valve.entity_id) and order[1][0] == "add" and len(order) == 2, order
+        # Without data nothing is enabled and nothing is added
+        order.clear()
+        entry.runtime_data = FakeCoordinator(None)
+        asyncio.run(sensor.async_setup_entry(None, entry, lambda items: order.append(("add", len(items)))))
+        assert order == []
+    finally:
+        install_entity_registry()
 
 
 if __name__ == "__main__":

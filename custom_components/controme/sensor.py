@@ -13,6 +13,7 @@ from homeassistant.const import (
     PERCENTAGE,
 )
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import slugify
@@ -101,33 +102,29 @@ SENSOR_TYPES: tuple[ContromeSensorEntityDescription, ...] = (
         native_unit_of_measurement=UnitOfTemperature.KELVIN,
         suggested_display_precision=2,
     ),
-    # Disabled by default: relay systems report 0/1, which would show as 0 or 1 %
+    # Relay systems report 0/1, which shows as 0 or 1 %
     ContromeSensorEntityDescription(
         key=SENSOR_TYPE_VALVE,
         translation_key=SENSOR_TYPE_VALVE,
         icon="mdi:valve",
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=PERCENTAGE,
-        entity_registry_enabled_default=False,
     ),
-    # One sensor per output, disabled by default for the same reason; the name holds the key
+    # One sensor per output; the name holds the key
     ContromeSensorEntityDescription(
         key="output",
         translation_key="output",
         icon="mdi:valve",
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=PERCENTAGE,
-        entity_registry_enabled_default=False,
     ),
-    # Further room sensors (e.g. "LuftFeuchte Bad"), disabled by default as they
-    # often duplicate the room values; the name is the Controme description
+    # Further room sensors (e.g. "LuftFeuchte Bad"); the name is the Controme description
     ContromeSensorEntityDescription(
         key=f"room_sensor_{ROOM_SENSOR_KIND_TEMPERATURE}",
         translation_key="room_sensor",
         device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
-        entity_registry_enabled_default=False,
     ),
     ContromeSensorEntityDescription(
         key=f"room_sensor_{ROOM_SENSOR_KIND_HUMIDITY}",
@@ -135,9 +132,32 @@ SENSOR_TYPES: tuple[ContromeSensorEntityDescription, ...] = (
         device_class=SensorDeviceClass.HUMIDITY,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=PERCENTAGE,
-        entity_registry_enabled_default=False,
     ),
 )
+
+def enable_default_disabled_sensors(hass: HomeAssistant, entry: ContromeConfigEntry, unique_ids) -> list[str]:
+    """Enable the sensors that earlier versions created disabled; return their entity ids.
+
+    All sensors are enabled by default now, but the registry keeps the old state of the
+    existing ones. Only those the integration disabled are enabled: a sensor the user (or
+    a disabled device or entry) switched off stays off. `unique_ids` are the sensors of this
+    setup: an entry of a room or output that no longer exists stays as it is, enabled it
+    would show up as unavailable. This runs at every start, so a sensor type cannot be
+    disabled by default again without changing this.
+    """
+    registry = er.async_get(hass)
+    enabled = []
+    for registered in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if registered.domain != "sensor" or registered.disabled_by is not er.RegistryEntryDisabler.INTEGRATION:
+            continue
+        if registered.unique_id not in unique_ids:
+            continue
+        registry.async_update_entity(registered.entity_id, disabled_by=None)
+        enabled.append(registered.entity_id)
+    if enabled:
+        _LOGGER.info("Enabled %d sensors that were disabled by default: %s", len(enabled), ", ".join(sorted(enabled)))
+    return enabled
+
 
 async def async_setup_entry(hass: HomeAssistant, entry: ContromeConfigEntry, async_add_entities):
     """Set up the Controme sensor platform."""
@@ -249,6 +269,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ContromeConfigEntry, asy
     sensors.append(ContromeScenesSensor(coordinator, entry))
 
     _LOGGER.debug("Created %d sensors in total", len(sensors))
+    # Before the entities are added, so that they start enabled in this very setup
+    enable_default_disabled_sensors(hass, entry, {sensor._attr_unique_id for sensor in sensors})
     async_add_entities(sensors)
 
 class ContromeSensor(CoordinatorEntity, SensorEntity):

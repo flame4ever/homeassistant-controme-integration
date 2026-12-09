@@ -16,8 +16,8 @@ Home Assistant integration for Controme heating systems. This integration allows
 - Return temperature sensors
 - Total offset display
 - Control deviation (current minus target temperature plus total offset)
-- Valve position from the room outputs (disabled by default)
-- Further humidity and temperature sensors of a room (disabled by default)
+- Valve position from the room outputs
+- Further humidity and temperature sensors of a room
 - Operation mode status
 - Transmission monitoring: shows when Controme last received sensor data and flags sensors that stopped transmitting
 - List of the Controme temperature scenes
@@ -76,9 +76,10 @@ For each room, the integration creates:
 - Total Offset (unit °C as before, although it is a difference; changing the unit would break the long-term statistics)
 - Operation Mode
 - **Control Deviation** (`sensor.controme_<room>_control_deviation`, unit K, device class temperature difference): current temperature minus target temperature plus total offset, rounded to 0.01 K. Negative means too cold. Calculated from the room data without an extra request; only created for rooms with current and target temperature. A missing total offset counts as 0.
-- **Valve Position** (`sensor.controme_<room>_valve`, %, disabled by default): mean of the room's outputs from `/outs/`. The attribute `outputs` lists the single outputs (e.g. `{"6": 0, "7": 25}`). Only created for rooms with outputs. On relay systems the outputs are only 0 or 1, so the value is 0-1 "%" there; that is why the sensor is disabled by default.
-- **Output** (`sensor.controme_<room>_output_<key>`, %, disabled by default): one sensor per output of the room, for the history in the history view of the dashboard panel.
-- **Further sensors** (`sensor.controme_<room>_sensor_<name>`, disabled by default): sensors of a room that are neither the room temperature sensor nor a return sensor, named after their Controme description, with the attributes `sensor_id` and `last_transmission`. Only sensors whose description clearly names humidity ("feuchte"/"humid", %) or temperature ("temp", °C) are created; all others are skipped (see the debug log), nothing is guessed. These sensors often only duplicate the existing humidity sensor of the room (e.g. "LuftFeuchte ..." sensors report the same value as the room humidity), which is why they are disabled by default.
+- **Valve Position** (`sensor.controme_<room>_valve`, %): mean of the room's outputs from `/outs/`. The attribute `outputs` lists the single outputs (e.g. `{"6": 0, "7": 25}`). Only created for rooms with outputs. On relay systems the outputs are only 0 or 1, so the value is 0-1 "%" there.
+- **Output** (`sensor.controme_<room>_output_<key>`, %): one sensor per output of the room, for the history in the history view of the dashboard panel.
+- **All sensors are enabled:** every sensor is created enabled. Sensors that an earlier version created disabled (valve position, outputs, further sensors) are enabled when the integration starts, as long as their room, output or sensor still exists; Home Assistant then reloads the integration once after about 30 seconds. A sensor you disabled yourself stays disabled. On relay systems the valve and output sensors show 0 or 1 %.
+- **Further sensors** (`sensor.controme_<room>_sensor_<name>`): sensors of a room that are neither the room temperature sensor nor a return sensor, named after their Controme description, with the attributes `sensor_id` and `last_transmission`. Only sensors whose description clearly names humidity ("feuchte"/"humid", %) or temperature ("temp", °C) are created; all others are skipped (see the debug log), nothing is guessed. These sensors often only duplicate the existing humidity sensor of the room (e.g. "LuftFeuchte ..." sensors report the same value as the room humidity).
 
 ### Transmission Monitoring (hub device)
 The Controme hub device gets three diagnostic entities, based on the "last transmission" time Controme reports for every sensor:
@@ -113,7 +114,7 @@ The integration adds a panel "Controme" to the Home Assistant sidebar (`/controm
 - Rooms, floors and icons: climate attributes `floor_id`, `floor_index`, `floor_name`, `room_id`, `room_icon` (read from `/rooms/`, at most every 10 minutes) and `outputs` (from `/outs/`). They are not written to the recorder database. A value that Controme does not report is left out, nothing is made up.
 - Numbers with 2 decimals: the sensors current temperature, target temperature and total offset.
 - History view: the 5 minute statistics of the recorder (`recorder/statistics_during_period`). Without the recorder the view says so and shows the current values, the other views keep working. Gaps stay open and are not interpolated.
-- Valve history: the sensors `sensor.controme_<room>_output_<key>` (one per output, **disabled by default**) if they are enabled, otherwise the room mean from `sensor.controme_<room>_valve` (disabled by default as well), otherwise there are no valve bars in the history view. The panel enables nothing itself, and the history starts when you enable the sensors.
+- Valve history: the sensors `sensor.controme_<room>_output_<key>` (one per output) if they are enabled, otherwise the room mean from `sensor.controme_<room>_valve`, otherwise there are no valve bars in the history view. Both are enabled unless you disabled them yourself; the history of a sensor starts when it is enabled.
 - The valve and output sensors are created during setup. If `/outs/` could not be read at that moment, or outputs are added later, their sensors are missing until the integration is reloaded.
 - On relay systems the outputs are only 0 or 1, so a valve bar then looks almost empty. This cannot be told apart from a nearly closed valve; the raw value is in the tooltip.
 
