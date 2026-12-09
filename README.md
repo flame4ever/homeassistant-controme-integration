@@ -35,7 +35,7 @@ The animation shows the bundled dashboard panel with made-up rooms and values.
 - List of the Controme temperature scenes
 - Services for temporary temperatures, resetting them and single-room scenes
 - Dashboard panel with room cards, a detail view and a history view of up to 10 days (see "Dashboard Panel")
-- Weekly schedule per room for temporary raises, run by Home Assistant
+- Weekly schedule per room (the integration's own, set from the panel, runs while Home Assistant runs)
 - Discovery of the mini server on the network, reconfiguration and re-authentication without removing the integration
 - Diagnostics download with redacted address and credentials
 - Automatic updates every 60 seconds
