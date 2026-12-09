@@ -214,10 +214,12 @@ async def test_reset_temporary_temperature(hass, loaded_entry, controme, client)
     assert "raise_until" not in attributes
 
 
-async def test_reset_to_the_permanent_target_off_the_grid(hass, entry, controme, temps, client):
+async def test_reset_to_the_permanent_target_off_the_grid(hass, entry, controme, temps, hass_ws_client):
     """Controme may report a permanent target that no input of the panel could hold."""
     room(temps, 10).update(is_temporary_mode=True, solltemperatur=25.0, perm_solltemperatur=20.37)
     await setup_entry(hass, entry)
+    # The client only after the setup: its start freezes the routes of the test server
+    client = await hass_ws_client(hass)
     message = await _send(client, "reset_temporary_temperature", entity_id=ROOM_10, temperature="20.37")
     assert message["success"] is True
     assert controme.posts == [(write_url("soll", 10), {"soll": "20.37", **CREDENTIALS})]
@@ -256,17 +258,21 @@ async def test_keep_temporary_temperature_of_a_raise(hass, loaded_entry, controm
     assert "raise_until" not in attributes
 
 
-async def test_keep_temporary_temperature_reported_by_controme(hass, entry, controme, temps, client):
+async def test_keep_temporary_temperature_reported_by_controme(hass, entry, controme, temps, hass_ws_client):
     room(temps, 10).update(is_temporary_mode=True, solltemperatur=25.0, perm_solltemperatur=20.0)
     await setup_entry(hass, entry)
+    # The client only after the setup: its start freezes the routes of the test server
+    client = await hass_ws_client(hass)
     message = await _send(client, "keep_temporary_temperature", entity_id=ROOM_10, temperature=25)
     assert message["success"] is True
     assert controme.posts == [(write_url("soll", 10), {"soll": "25.0", **CREDENTIALS})]
 
 
-async def test_keep_without_a_temporary_temperature(hass, entry, controme, temps, client):
+async def test_keep_without_a_temporary_temperature(hass, entry, controme, temps, hass_ws_client):
     room(temps, 11)["solltemperatur"] = None
     await setup_entry(hass, entry)
+    # The client only after the setup: its start freezes the routes of the test server
+    client = await hass_ws_client(hass)
     _refused(await _send(client, "keep_temporary_temperature", entity_id=ROOM_10, temperature=22), "panel_no_temporary")
     # A room without any target
     _refused(await _send(client, "keep_temporary_temperature", entity_id=ROOM_11, temperature=22), "panel_no_temporary")
