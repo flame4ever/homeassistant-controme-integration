@@ -29,6 +29,7 @@ import {
   axisTicks,
   clampToStep,
   ContromePanel,
+  foldState,
   afterTemporary,
   raiseBase,
   DRAG_THRESHOLD_PX,
@@ -865,4 +866,31 @@ test("schedule: after a failed load nothing can be edited or saved", () => {
     assert.ok(body.includes('"loadError"'), name);
   }
   assert.ok(source.includes('const locked = ["loading", "saving", "loadError"].includes(schedule.phase);'));
+});
+
+test("fold all: open and closed only when every floor and card agrees", () => {
+  const floors = [
+    { key: "a", rooms: [{ key: "r1" }, { key: "r2" }] },
+    { key: "b", rooms: [{ key: "r3" }] },
+  ];
+  const expanded = new Map();
+  const isExpanded = (room) => expanded.get(room.key) ?? true;
+  assert.deepEqual(foldState(floors, new Set(), isExpanded, true), { allOpen: true, allClosed: false });
+  expanded.set("r2", false);
+  assert.deepEqual(foldState(floors, new Set(), isExpanded, true), { allOpen: false, allClosed: false });
+  // Cards do not count where they cannot be folded
+  assert.deepEqual(foldState(floors, new Set(), isExpanded, false), { allOpen: true, allClosed: false });
+  assert.deepEqual(foldState(floors, new Set(["a", "b"]), isExpanded, false), { allOpen: false, allClosed: true });
+  assert.deepEqual(foldState(floors, new Set(["a", "b"]), isExpanded, true), { allOpen: false, allClosed: false });
+  for (const key of ["r1", "r2", "r3"]) expanded.set(key, false);
+  assert.deepEqual(foldState(floors, new Set(["a", "b"]), isExpanded, true), { allOpen: false, allClosed: true });
+  assert.deepEqual(foldState(floors, new Set(["a"]), isExpanded, true), { allOpen: false, allClosed: false });
+});
+
+test("fold all: both buttons in Übersicht and Details, cards only fold in the Übersicht", () => {
+  const source = readFileSync(SOURCE_URL, "utf8");
+  assert.equal(source.split("${this._foldBar(floors)}").length - 1, 2);
+  assert.ok(source.includes('case "fold-all":'));
+  const fold = source.slice(source.indexOf("  _foldAll(open) {"), source.indexOf("  _foldBar(floors) {"));
+  assert.ok(fold.includes("if (this._view === VIEW_ROOMS)") && !fold.includes("callWS"), "folding sends nothing");
 });

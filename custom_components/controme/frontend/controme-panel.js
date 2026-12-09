@@ -153,6 +153,15 @@ export function steppedValue(current, delta, min, max) {
 }
 
 // A press without this much movement is a click and changes nothing
+/** Whether every floor (and card, where cards fold) is open, or every one closed. */
+export function foldState(floors, closedFloors, isExpanded, withCards) {
+  const rooms = floors.flatMap((floor) => floor.rooms);
+  return {
+    allOpen: floors.every((floor) => !closedFloors.has(floor.key)) && (!withCards || rooms.every((room) => isExpanded(room))),
+    allClosed: floors.every((floor) => closedFloors.has(floor.key)) && (!withCards || rooms.every((room) => !isExpanded(room))),
+  };
+}
+
 export const DRAG_THRESHOLD_PX = 3;
 
 /** The slider value while dragging: where the handle started plus the pointer movement. */
@@ -603,6 +612,9 @@ const TEXTS = {
     expand: "Karte aufklappen",
     collapse: "Karte einklappen",
     expandAll: "Alle Karten auf- oder zuklappen",
+    unfoldAll: "Alle aufklappen",
+    foldAll: "Alle einklappen",
+    foldBar: "Etagen und Karten",
     toggleFloor: "Etage ein- oder ausblenden",
     unavailable: "Nicht verfügbar",
     unavailableHint: "Controme meldet für diesen Raum gerade keine Daten.",
@@ -714,6 +726,9 @@ const TEXTS = {
     expand: "Expand card",
     collapse: "Collapse card",
     expandAll: "Expand or collapse all cards",
+    unfoldAll: "Expand all",
+    foldAll: "Collapse all",
+    foldBar: "Floors and cards",
     toggleFloor: "Show or hide floor",
     unavailable: "Unavailable",
     unavailableHint: "Controme currently reports no data for this room.",
@@ -818,6 +833,7 @@ const ICON_PATHS = {
   history: "M13.5,8H12V13L16.28,15.54L17,14.33L13.5,12.25V8M13,3A9,9 0 0,0 4,12H1L4.96,16.03L9,12H6A7,7 0 0,1 13,5A7,7 0 0,1 20,12A7,7 0 0,1 13,19C11.07,19 9.32,18.21 8.06,16.94L6.64,18.36C8.27,20 10.5,21 13,21A9,9 0 0,0 22,12A9,9 0 0,0 13,3",
   chevronDown: "M7.41,8.58L12,13.17L16.59,8.58L18,10L12,16L6,10L7.41,8.58Z",
   chevronUp: "M7.41,15.41L12,10.83L16.59,15.41L18,14L12,8L6,14L7.41,15.41Z",
+  chevronDoubleUp: "M7.41,18.41L6,17L12,11L18,17L16.59,18.41L12,13.83L7.41,18.41M7.41,12.41L6,11L12,5L18,11L16.59,12.41L12,7.83L7.41,12.41Z",
   chevronDoubleDown: "M16.59,5.59L18,7L12,13L6,7L7.41,5.59L12,10.17L16.59,5.59M16.59,11.59L18,13L12,19L6,13L7.41,11.59L12,16.17L16.59,11.59Z",
   cog: "M12,8A4,4 0 0,1 16,12A4,4 0 0,1 12,16A4,4 0 0,1 8,12A4,4 0 0,1 12,8M12,10A2,2 0 0,0 10,12A2,2 0 0,0 12,14A2,2 0 0,0 14,12A2,2 0 0,0 12,10M10,22C9.75,22 9.54,21.82 9.5,21.58L9.13,18.93C8.5,18.68 7.96,18.34 7.44,17.94L4.95,18.95C4.73,19.03 4.46,18.95 4.34,18.73L2.34,15.27C2.21,15.05 2.27,14.78 2.46,14.63L4.57,12.97L4.5,12L4.57,11L2.46,9.37C2.27,9.22 2.21,8.95 2.34,8.73L4.34,5.27C4.46,5.05 4.73,4.96 4.95,5.05L7.44,6.05C7.96,5.66 8.5,5.32 9.13,5.07L9.5,2.42C9.54,2.18 9.75,2 10,2H14C14.25,2 14.46,2.18 14.5,2.42L14.87,5.07C15.5,5.32 16.04,5.66 16.56,6.05L19.05,5.05C19.27,4.96 19.54,5.05 19.66,5.27L21.66,8.73C21.79,8.95 21.73,9.22 21.54,9.37L19.43,11L19.5,12L19.43,13L21.54,14.63C21.73,14.78 21.79,15.05 21.66,15.27L19.66,18.73C19.54,18.95 19.27,19.04 19.05,18.95L16.56,17.95C16.04,18.34 15.5,18.68 14.87,18.93L14.5,21.58C14.46,21.82 14.25,22 14,22H10M11.25,4L10.88,6.61C9.68,6.86 8.62,7.5 7.85,8.39L5.44,7.35L4.69,8.65L6.8,10.2C6.4,11.37 6.4,12.64 6.8,13.8L4.68,15.36L5.43,16.66L7.86,15.62C8.63,16.5 9.68,17.14 10.87,17.38L11.24,20H12.76L13.13,17.39C14.32,17.14 15.37,16.5 16.14,15.62L18.57,16.66L19.32,15.36L17.2,13.81C17.6,12.64 17.6,11.37 17.2,10.2L19.31,8.65L18.56,7.35L16.15,8.39C15.38,7.5 14.32,6.86 13.12,6.62L12.75,4H11.25Z",
   menu: "M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z",
@@ -1066,6 +1082,21 @@ const ROOMS_CSS = `
 .floor-title[aria-expanded="false"] svg { transform: rotate(-90deg); }
 .floor-action { width: 32px; height: 32px; padding: 7px; color: var(--text-2); border-radius: 50%; }
 .floor-action:hover { background: var(--toggle-bg); }
+.fold-bar { display: flex; justify-content: flex-end; gap: 4px; margin-bottom: 4px; }
+.fold-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 12px 0 8px;
+  border-radius: 16px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.fold-button svg { width: 18px; height: 18px; }
+.fold-button:hover:not(:disabled) { background: var(--toggle-bg); }
+.fold-button:disabled { opacity: 0.4; cursor: default; }
 .room-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
@@ -1563,9 +1594,9 @@ const TIMELAPSE_CSS = `
 // Touch areas of at least 44 px on phones and touch screens, without changing how anything looks
 const TOUCH_CSS = `
 @media (max-width: 869px), (pointer: coarse) {
-  .floor-title, .floor-action, .play-button, .tl-link,
+  .floor-title, .floor-action, .fold-button, .play-button, .tl-link,
   .duration-options button, .confirm-actions button, .top-link { position: relative; }
-  .floor-title::after, .floor-action::after, .play-button::after,
+  .floor-title::after, .floor-action::after, .fold-button::after, .play-button::after,
   .tl-link::after, .duration-options button::after, .confirm-actions button::after, .tl-progress::after,
   .top-link::after, .card-toggle::after {
     content: "";
@@ -1574,6 +1605,7 @@ const TOUCH_CSS = `
   .floor-title { min-width: 44px; }
   .floor-title::after { inset: -6px 0; }
   .floor-action::after { inset: -6px; }
+  .fold-button::after { inset: -6px 0; }
   .play-button::after { inset: -2px; }
   .top-link::after, .card-toggle::after { inset: -2px; }
   .tl-link::after { inset: -15px -6px; }
@@ -1999,6 +2031,9 @@ export class ContromePanel extends Base {
       case "toggle-all":
         this._toggleAll(target.dataset.floor);
         break;
+      case "fold-all":
+        this._foldAll(target.dataset.open === "1");
+        break;
       case "duration":
         this._setDuration(target.dataset.room, Number(target.dataset.minutes));
         break;
@@ -2112,6 +2147,27 @@ export class ContromePanel extends Base {
     this._render();
   }
 
+  /** Opens or closes every floor, in the Übersicht also every card. */
+  _foldAll(open) {
+    const floors = groupFloors(collectRooms(this._hass));
+    this._closedFloors = new Set(open ? [] : floors.map((floor) => floor.key));
+    if (this._view === VIEW_ROOMS) {
+      for (const floor of floors) for (const room of floor.rooms) this._expanded.set(room.key, open);
+    }
+    this._render();
+  }
+
+  _foldBar(floors) {
+    const texts = this._texts();
+    const state = foldState(floors, this._closedFloors, (room) => this._isExpanded(room), this._view === VIEW_ROOMS);
+    const button = (open, label, name, done) =>
+      `<button type="button" class="fold-button" data-action="fold-all" data-open="${open ? "1" : "0"}"${done ? " disabled" : ""}>${icon(name)}${escapeHtml(label)}</button>`;
+    return `<div class="fold-bar" role="group" aria-label="${escapeHtml(texts.foldBar)}">
+      ${button(true, texts.unfoldAll, "chevronDoubleDown", state.allOpen)}
+      ${button(false, texts.foldAll, "chevronDoubleUp", state.allClosed)}
+    </div>`;
+  }
+
   _floorHead(floor) {
     const texts = this._texts();
     const closed = this._closedFloors.has(floor.key);
@@ -2134,7 +2190,7 @@ export class ContromePanel extends Base {
         return `<section class="floor">${this._floorHead(floor)}${cards}</section>`;
       })
       .join("");
-    return `<div class="page-rooms">${sections}</div>`;
+    return `<div class="page-rooms">${this._foldBar(floors)}${sections}</div>`;
   }
 
   _roomCard(room) {
@@ -2695,7 +2751,7 @@ export class ContromePanel extends Base {
         return `<section class="floor">${this._floorHead(floor)}${cards}</section>`;
       })
       .join("");
-    return `<div class="page-pro">${sections}</div>`;
+    return `<div class="page-pro">${this._foldBar(floors)}${sections}</div>`;
   }
 
   _proCard(room, linked = true) {
