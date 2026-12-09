@@ -5,7 +5,7 @@ Run with: python tests/test_write_actions.py
 import asyncio
 import json
 import logging
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 import unittest
@@ -16,17 +16,36 @@ import ha_stubs  # noqa: E402
 ha_stubs.install(timezone(timedelta(hours=1)))
 
 import custom_components.controme as integration  # noqa: E402
-from custom_components.controme import api, climate, helpers, services  # noqa: E402
+from custom_components.controme import api, climate, config_flow, helpers, services, websocket  # noqa: E402
 
 SESSION = ha_stubs.SESSION
 HVACMode = ha_stubs.HVACMode
+class ReauthEntry:
+    """The config entry as far as a refused write uses it."""
+
+    def __init__(self):
+        self.reauth_started = 0
+
+    def async_start_reauth(self, hass):
+        self.reauth_started += 1
+
+
+class FakeHass:
+    def __init__(self):
+        self.reauth_entry = ReauthEntry()
+        entry = self.reauth_entry
+        self.config_entries = type("Entries", (), {
+            "async_get_entry": lambda _self, entry_id: entry if entry_id == "entry1" else None})()
+
+
 class FakeCoordinator:
     def __init__(self, data):
         self.data = data
-        self.hass = object()
+        self.hass = FakeHass()
         self.last_update_success = True
         self.refreshes = 0
         self.scenes = None
+        self.room_icons = {}
         self.scenes_invalidated = 0
 
     async def async_request_refresh(self):
@@ -424,9 +443,15 @@ def test_services_yaml_matches_schema():
         assert set(service_data.get("fields", {})) == set(translations["services"][name].get("fields", {})), name
 
 
+def without_panel(attributes):
+    """Return the attributes without the room description for the panel (S7-01)."""
+    panel = {"floor_id", "floor_index", "room_id", "floor_name", "room_icon", "outputs"}
+    return {key: value for key, value in attributes.items() if key not in panel}
+
+
 def test_temporary_attributes_only_when_reported():
     entity, _ = make_climate()
-    assert entity.extra_state_attributes == {}
+    assert without_panel(entity.extra_state_attributes) == {}
     room = {"id": 13, "name": "R", "solltemperatur": 21.5, "is_temporary_mode": True,
             "mode_end_datetime": "2026-10-31 14:30:00", "perm_solltemperatur": "21.0"}
     entity, _ = make_climate(room)
@@ -436,7 +461,7 @@ def test_temporary_attributes_only_when_reported():
     assert attributes["permanent_target_temperature"] == 21.0
     entity, _ = make_climate({"id": 13, "name": "R", "is_temporary_mode": "false",
                               "mode_end_datetime": ""})
-    assert entity.extra_state_attributes == {"temporary_mode": False, "temporary_until": None}
+    assert without_panel(entity.extra_state_attributes) == {"temporary_mode": False, "temporary_until": None}
 
 
 # S4b-03: activate_scene service
@@ -730,6 +755,8 @@ def test_reset_errors_from_write_are_passed_on():
     err = raises(ha_stubs.HomeAssistantError, reset_call, entity)
     assert err.translation_key == "auth_failed"
     assert len(SESSION.posts) == 1
+    # Refused credentials ask the user for new ones
+    assert entity.hass.reauth_entry.reauth_started == 1
 
 
 def test_reset_registered():
@@ -740,6 +767,893 @@ def test_reset_registered():
     assert registered["reset_temporary_temperature"]["entity_domain"] == "climate"
     assert registered["reset_temporary_temperature"]["func"] == "async_reset_temporary_temperature"
     assert registered["reset_temporary_temperature"]["schema"] == {}
+
+
+# S7-03: allowlist and write command of the panel
+LOADED = sys.modules["homeassistant.config_entries"].ConfigEntryState.LOADED
+SET_COMMAND = "controme/panel/set_temporary_temperature"
+RESET_COMMAND = "controme/panel/reset_temporary_temperature"
+KEEP_COMMAND = "controme/panel/keep_temporary_temperature"
+SCHEDULES_COMMAND = "controme/panel/schedules"
+SAVE_SCHEDULE_COMMAND = "controme/panel/save_schedule"
+ROOM = "climate.controme_testraum"
+OTHER_ROOM = "climate.controme_wohnbereich"
+FOREIGN = "climate.other_integration"
+ALIEN_SENSOR = "sensor.controme_testraum_target"
+
+
+class PanelConnection:
+    def __init__(self):
+        self.results = []
+
+    def context(self, msg):
+        return {"context_of": msg["id"]}
+
+    def send_result(self, msg_id, result=None):
+        self.results.append((msg_id, result))
+
+
+class RegistryEntry:
+    def __init__(self, entity_id, platform, domain, config_entry_id, disabled_by=None):
+        self.entity_id, self.platform, self.domain = entity_id, platform, domain
+        self.config_entry_id, self.disabled_by = config_entry_id, disabled_by
+        self.id = f"uuid-{entity_id}"
+
+
+class PanelHass:
+    """The registry, config entries and a mock of hass.services counting the calls."""
+
+    def __init__(self, write_entities=(), state=LOADED, room_state="heat", attributes=None):
+        self.calls = []
+        states = {} if room_state is None else {
+            ROOM: type("State", (), {"state": room_state, "attributes": attributes or {}})()}
+        self.states = type("States", (), {"get": lambda _self, entity_id: states.get(entity_id)})()
+        self.entry = type("Entry", (), {
+            "entry_id": "entry1", "state": state,
+            "data": {"api_url": BASE, "user": USER, "password": PASSWORD, "haus_id": "1"},
+            # None: the option was never saved
+            "options": {"stale_threshold": 15} if write_entities is None else {
+                "stale_threshold": 15, "panel_write_entities": list(write_entities)},
+        })()
+        self.entities = {
+            ROOM: RegistryEntry(ROOM, "controme", "climate", "entry1"),
+            OTHER_ROOM: RegistryEntry(OTHER_ROOM, "controme", "climate", "entry1"),
+            FOREIGN: RegistryEntry(FOREIGN, "other", "climate", "entry2"),
+            ALIEN_SENSOR: RegistryEntry(ALIEN_SENSOR, "controme", "sensor", "entry1"),
+        }
+        outer = self
+
+        class Services:
+            async def async_call(self, domain, service, data, blocking=False, context=None):
+                outer.calls.append((domain, service, data, blocking, context))
+
+        class Entries:
+            def async_entries(self, domain):
+                return [outer.entry]
+
+            def async_get_entry(self, entry_id):
+                return outer.entry if entry_id == "entry1" else None
+
+        self.services = Services()
+        self.config_entries = Entries()
+
+
+def install_registry(hass):
+    def lookup(_self, entity_id_or_uuid):
+        """Like EntityRegistry.async_get: an entity ID or a registry ID."""
+        for entry in hass.entities.values():
+            if entity_id_or_uuid in (entry.entity_id, entry.id):
+                return entry
+        return None
+
+    registry = type("Registry", (), {"async_get": lookup})()
+    module = sys.modules["homeassistant.helpers.entity_registry"]
+    module.async_get = lambda _hass: registry
+    module.async_entries_for_config_entry = lambda _registry, entry_id: [
+        entry for entry in hass.entities.values() if entry.config_entry_id == entry_id]
+
+
+def panel_write(hass, **fields):
+    """Validate the message with the command schema and run the handler like HA does."""
+    install_registry(hass)
+    handler = websocket.websocket_panel_set_temporary_temperature
+    msg = ha_stubs.validate_schema(handler.ws_schema, {"type": SET_COMMAND, **fields})
+    msg["id"] = 7
+    connection = PanelConnection()
+    asyncio.run(handler(hass, connection, msg))
+    return connection
+
+
+def test_panel_write_allowed_room_exactly_one_call():
+    hass = PanelHass([ROOM])
+    connection = panel_write(hass, entity_id=ROOM, temperature=21.5, duration=30)
+    assert hass.calls == [("controme", "set_temporary_temperature",
+                           {"entity_id": ROOM, "temperature": 21.5, "duration": 30},
+                           True, {"context_of": 7})]
+    assert connection.results == [(7, None)]
+
+
+def test_panel_write_refused_without_a_call():
+    cases = [
+        ([], ROOM, "panel_write_not_allowed"),               # empty allowlist
+        ([OTHER_ROOM], ROOM, "panel_write_not_allowed"),     # other room
+        ([FOREIGN], FOREIGN, "panel_not_a_room"),            # other platform
+        ([ALIEN_SENSOR], ALIEN_SENSOR, "panel_not_a_room"),  # not a climate entity
+        ([ROOM], "climate.gone", "panel_not_a_room"),        # unknown or renamed entity
+    ]
+    for allowlist, entity_id, key in cases:
+        hass = PanelHass(allowlist)
+        err = raises(ha_stubs.ServiceValidationError, panel_write, hass,
+                     entity_id=entity_id, temperature=21.5, duration=30)
+        assert (err.translation_domain, err.translation_key) == ("controme", key), entity_id
+        assert hass.calls == [], entity_id
+
+
+def test_panel_without_the_option_every_room_of_the_entry_is_allowed():
+    hass = PanelHass(None)
+    install_registry(hass)
+    connection = PanelConnection()
+    websocket.websocket_panel_config(hass, connection, {"id": 3, "type": "controme/panel/config"})
+    # Not the room of another integration and not a sensor
+    assert connection.results == [(3, {"write_entities": sorted([ROOM, OTHER_ROOM])})]
+    panel_write(hass, entity_id=ROOM, temperature=21.5, duration=30)
+    assert [call[1] for call in hass.calls] == ["set_temporary_temperature"]
+    for entity_id in (FOREIGN, ALIEN_SENSOR):
+        err = raises(ha_stubs.ServiceValidationError, panel_write, hass,
+                     entity_id=entity_id, temperature=21.5, duration=30)
+        assert err.translation_key == "panel_not_a_room"
+    assert len(hass.calls) == 1
+    # An empty list still locks every room
+    locked = PanelHass([])
+    install_registry(locked)
+    connection = PanelConnection()
+    websocket.websocket_panel_config(locked, connection, {"id": 4, "type": "controme/panel/config"})
+    assert connection.results == [(4, {"write_entities": []})]
+
+
+def test_panel_write_entry_not_loaded():
+    hass = PanelHass([ROOM], state="NOT_LOADED")
+    err = raises(ha_stubs.ServiceValidationError, panel_write, hass,
+                 entity_id=ROOM, temperature=21.5, duration=30)
+    assert err.translation_key == "panel_entry_not_loaded"
+    assert hass.calls == []
+
+
+def test_panel_write_schema_refusals():
+    for fields in (
+        {"entity_id": ROOM, "temperature": 21.5},                        # no duration
+        {"entity_id": ROOM, "temperature": 21.5, "duration": "default"},
+        {"entity_id": ROOM, "temperature": 21.5, "duration": 0},
+        {"entity_id": ROOM, "temperature": 35, "duration": 30},
+        {"entity_id": ROOM, "temperature": 21.3, "duration": 30},
+        {"entity_id": ROOM, "duration": 30},
+        {"entity_id": [ROOM], "temperature": 21.5, "duration": 30},      # list instead of one
+        {"entity_id": f"{ROOM},{OTHER_ROOM}", "temperature": 21.5, "duration": 30},
+        {"temperature": 21.5, "duration": 30},
+        {"entity_id": ROOM, "temperature": 21.5, "duration": 30, "extra": 1},
+    ):
+        hass = PanelHass([ROOM])
+        raises(ha_stubs.Invalid, panel_write, hass, **fields)
+        assert hass.calls == [], fields
+
+
+def test_panel_config_only_write_entities():
+    hass = PanelHass([ROOM, FOREIGN, "climate.gone"])
+    install_registry(hass)
+    connection = PanelConnection()
+    websocket.websocket_panel_config(hass, connection, {"id": 3, "type": "controme/panel/config"})
+    assert connection.results == [(3, {"write_entities": [ROOM]})]
+    text = json.dumps(connection.results)
+    assert PASSWORD not in text and USER not in text and BASE not in text
+    # Empty by default, nothing from an entry that is not loaded
+    for hass in (PanelHass(), PanelHass([ROOM], state="NOT_LOADED")):
+        install_registry(hass)
+        connection = PanelConnection()
+        websocket.websocket_panel_config(hass, connection, {"id": 4, "type": "controme/panel/config"})
+        assert connection.results == [(4, {"write_entities": []})]
+
+
+def test_panel_commands_registered_in_async_setup():
+    module = sys.modules["homeassistant.components.websocket_api"]
+    module.registered.clear()
+    asyncio.run(integration.async_setup(None, {}))
+    assert [func.ws_schema["type"] for func in module.registered] == [
+        "controme/panel/config", SET_COMMAND, RESET_COMMAND, KEEP_COMMAND,
+        SCHEDULES_COMMAND, SAVE_SCHEDULE_COMMAND]
+
+
+def test_panel_write_registry_id_and_legacy_entity_id():
+    # Stored registry ID, and an entity ID stored by an earlier version
+    for stored in (f"uuid-{ROOM}", ROOM):
+        hass = PanelHass([stored])
+        panel_write(hass, entity_id=ROOM, temperature=21.5, duration=30)
+        assert [call[2]["entity_id"] for call in hass.calls] == [ROOM], stored
+    # A rename keeps the registry ID on the list and writes to the new entity ID
+    hass = PanelHass([f"uuid-{ROOM}"])
+    renamed = "climate.controme_renamed"
+    hass.entities[ROOM].entity_id = renamed
+    hass.states = type("States", (), {"get": lambda _self, entity_id: object.__new__(
+        type("State", (), {"state": "heat"}))})()
+    panel_write(hass, entity_id=renamed, temperature=21.5, duration=30)
+    assert [call[2]["entity_id"] for call in hass.calls] == [renamed]
+
+
+def test_panel_write_reused_entity_id_not_allowed():
+    # The released room was removed, a new entity has its entity ID: other registry ID
+    hass = PanelHass([f"uuid-{ROOM}"])
+    hass.entities[ROOM].id = "uuid-new-entity"
+    err = raises(ha_stubs.ServiceValidationError, panel_write, hass,
+                 entity_id=ROOM, temperature=21.5, duration=30)
+    assert err.translation_key == "panel_write_not_allowed"
+    assert hass.calls == []
+
+
+def test_panel_write_room_unavailable_never_reports_success():
+    for room_state in ("unavailable", None):
+        hass = PanelHass([ROOM], room_state=room_state)
+        install_registry(hass)
+        handler = websocket.websocket_panel_set_temporary_temperature
+        connection = PanelConnection()
+        err = raises(ha_stubs.ServiceValidationError, asyncio.run, handler(
+            hass, connection, {"id": 7, "entity_id": ROOM, "temperature": 21.5, "duration": 30}))
+        assert err.translation_key == "panel_room_unavailable"
+        assert hass.calls == [] and connection.results == []
+
+
+def test_panel_config_returns_current_entity_ids_for_registry_ids():
+    hass = PanelHass([f"uuid-{ROOM}", f"uuid-{FOREIGN}", "uuid-gone"])
+    install_registry(hass)
+    connection = PanelConnection()
+    websocket.websocket_panel_config(hass, connection, {"id": 3, "type": "controme/panel/config"})
+    assert connection.results == [(3, {"write_entities": [ROOM]})]
+
+
+def options_flow(options, user_input, disabled_room=True, rooms=True):
+    flow = config_flow.ContromeOptionsFlow()
+    hass = PanelHass()
+    install_registry(hass)
+    if not rooms:
+        del hass.entities[ROOM], hass.entities[OTHER_ROOM]
+    if disabled_room:
+        hass.entities["climate.disabled"] = RegistryEntry("climate.disabled", "controme", "climate", "entry1", "user")
+    flow.hass = hass
+    flow.config_entry = type("Entry", (), {"options": options, "entry_id": "entry1"})()
+    flow.async_create_entry = lambda data: data
+    flow.async_show_form = lambda **kwargs: kwargs
+    return asyncio.run(flow.async_step_init(user_input))
+
+
+def test_options_flow_allowlist():
+    # Nothing chosen locks every room, the threshold stays an integer
+    assert options_flow({}, {"stale_threshold": 20.0}) == {
+        "stale_threshold": 20, "panel_write_entities": []}
+    # All rooms chosen: the option stays out, so later rooms are allowed too
+    everything = {"stale_threshold": 20, "panel_write_entities": [ROOM, OTHER_ROOM, FOREIGN]}
+    assert options_flow({"panel_write_entities": []}, everything, disabled_room=False) == {"stale_threshold": 20}
+    # A disabled room cannot be chosen: the list is stored, so it is not released unseen later
+    assert options_flow({}, everything) == {
+        "stale_threshold": 20, "panel_write_entities": [f"uuid-{ROOM}", f"uuid-{OTHER_ROOM}"]}
+    # Without any room the stored choice stays: locked stays locked, never chosen stays never chosen
+    assert options_flow({"panel_write_entities": []}, {"stale_threshold": 20},
+                        disabled_room=False, rooms=False) == {"stale_threshold": 20, "panel_write_entities": []}
+    assert options_flow({}, {"stale_threshold": 20}, disabled_room=False, rooms=False) == {"stale_threshold": 20}
+    # Saved as registry IDs, only rooms of this entry
+    assert options_flow({}, {"stale_threshold": 20, "panel_write_entities": [ROOM, FOREIGN, "climate.gone"]}) == {
+        "stale_threshold": 20, "panel_write_entities": [f"uuid-{ROOM}"]}
+
+
+def test_options_flow_form_offers_only_this_entry_and_filters_default():
+    selectors = sys.modules["homeassistant.helpers.selector"]
+    captured = {}
+    original = selectors.EntitySelectorConfig
+    config_flow.EntitySelectorConfig = lambda **kwargs: captured.update(kwargs) or kwargs
+    try:
+        # Stale and foreign values are dropped; registry and legacy entity IDs are both honored
+        form = options_flow(
+            {"panel_write_entities": [f"uuid-{ROOM}", OTHER_ROOM, FOREIGN, "climate.gone", "uuid-gone"]}, None)
+    finally:
+        config_flow.EntitySelectorConfig = original
+    assert captured["include_entities"] == [ROOM, OTHER_ROOM]
+    assert captured["domain"] == "climate" and captured["multiple"] is True
+    key = next(key for key in form["data_schema"] if key == "panel_write_entities")
+    assert key.default == [ROOM, OTHER_ROOM]
+    # Never saved: all rooms are preselected; an empty list stays empty
+    for options, expected in (({}, [ROOM, OTHER_ROOM]), ({"panel_write_entities": []}, []),
+                              ({"panel_write_entities": [f"uuid-{ROOM}"]}, [ROOM])):
+        form = options_flow(options, None)
+        key = next(key for key in form["data_schema"] if key == "panel_write_entities")
+        assert key.default == expected, options
+
+
+def panel_action(hass, handler, command, temperature=21.5):
+    """Run a reset or keep command like HA does."""
+    install_registry(hass)
+    msg = ha_stubs.validate_schema(handler.ws_schema, {"type": command, "entity_id": ROOM, "temperature": temperature})
+    msg["id"] = 8
+    connection = PanelConnection()
+    asyncio.run(handler(hass, connection, msg))
+    return connection
+
+
+def test_panel_reset_allowed_room_one_call():
+    hass = PanelHass([ROOM], attributes={"temperature": 21.5, "raise_previous_target": 21.0})
+    connection = panel_action(hass, websocket.websocket_panel_reset_temporary_temperature, RESET_COMMAND, 21.0)
+    assert hass.calls == [("controme", "reset_temporary_temperature", {"entity_id": ROOM}, True, {"context_of": 8})]
+    assert connection.results == [(8, None)]
+
+
+def test_panel_keep_sends_the_running_value():
+    hass = PanelHass([ROOM], attributes={"temperature": 21.5, "raise_until": "2026-11-04T12:00:00+00:00"})
+    connection = panel_action(hass, websocket.websocket_panel_keep_temporary_temperature, KEEP_COMMAND)
+    assert hass.calls == [("climate", "set_temperature", {"entity_id": ROOM, "temperature": 21.5}, True, {"context_of": 8})]
+    assert connection.results == [(8, None)]
+
+
+def test_panel_keep_and_reset_refused_without_a_call():
+    handlers = [(websocket.websocket_panel_reset_temporary_temperature, RESET_COMMAND),
+                (websocket.websocket_panel_keep_temporary_temperature, KEEP_COMMAND)]
+    for handler, command in handlers:
+        for hass in (PanelHass([]), PanelHass([ROOM], room_state="unavailable"), PanelHass([ROOM], state="NOT_LOADED")):
+            try:
+                panel_action(hass, handler, command)
+                raise AssertionError("no refusal")
+            except ha_stubs.ServiceValidationError:
+                pass
+            assert hass.calls == []
+    # Keeping needs a running temporary value
+    hass = PanelHass([ROOM], attributes={"temperature": 21.0})
+    try:
+        panel_action(hass, websocket.websocket_panel_keep_temporary_temperature, KEEP_COMMAND)
+        raise AssertionError("no refusal")
+    except ha_stubs.ServiceValidationError as err:
+        assert err.translation_key == "panel_no_temporary"
+    assert hass.calls == []
+
+
+def test_panel_reset_of_a_value_off_the_grid():
+    hass = PanelHass([ROOM], attributes={"temperature": 22.0, "raise_previous_target": 21.3})
+    panel_action(hass, websocket.websocket_panel_reset_temporary_temperature, RESET_COMMAND, 21.3)
+    assert hass.calls[0][:3] == ("controme", "reset_temporary_temperature", {"entity_id": ROOM})
+    entity, _coordinator = make_climate({"id": 13, "name": "Testraum", "temperatur": 21.7, "solltemperatur": 21.3})
+    asyncio.run(entity.async_set_temporary_temperature(22.0, 30))
+    SESSION.posts.clear()
+    asyncio.run(entity.async_reset_temporary_temperature())
+    assert SESSION.posts[0]["data"]["soll"] == "21.3"
+
+
+def test_panel_keep_and_reset_refused_if_the_confirmed_value_changed():
+    attributes = {"temperature": 22.0, "raise_until": "2026-11-04T12:00:00+00:00", "raise_previous_target": 21.0}
+    for handler, command, confirmed in (
+        (websocket.websocket_panel_keep_temporary_temperature, KEEP_COMMAND, 21.5),
+        (websocket.websocket_panel_reset_temporary_temperature, RESET_COMMAND, 20.5),
+    ):
+        hass = PanelHass([ROOM], attributes=attributes)
+        try:
+            panel_action(hass, handler, command, confirmed)
+            raise AssertionError("no refusal")
+        except ha_stubs.ServiceValidationError as err:
+            assert err.translation_key == "panel_value_changed"
+        assert hass.calls == []
+
+
+def raised_climate(minutes=30, target=21.5):
+    """Return a climate entity with a raise from 21.0 to the given value."""
+    entity, coordinator = make_climate()
+    reset()
+    asyncio.run(entity.async_set_temporary_temperature(target, minutes))
+    return entity, coordinator
+
+
+def test_raise_remembered_with_end_and_previous_value():
+    entity, _coordinator = raised_climate()
+    attributes = entity.extra_state_attributes
+    until = datetime.fromisoformat(attributes["raise_until"])
+    assert attributes["raise_previous_target"] == 21.0
+    assert timedelta(minutes=29) < until - datetime.now(timezone.utc) <= timedelta(minutes=30)
+    # Unrecorded like the other attributes for the panel
+    assert {"raise_until", "raise_previous_target"} <= climate.ContromeClimate._unrecorded_attributes
+
+
+def test_raise_during_a_raise_keeps_the_first_previous_value():
+    entity, _coordinator = raised_climate()
+    asyncio.run(entity.async_set_temporary_temperature(22.5, 60))
+    assert entity.extra_state_attributes["raise_previous_target"] == 21.0
+
+
+def test_raise_without_duration_is_not_remembered():
+    entity, _coordinator = make_climate()
+    asyncio.run(entity.async_set_temporary_temperature(22.0))
+    assert "raise_until" not in entity.extra_state_attributes
+
+
+def test_raise_without_duration_during_a_raise_keeps_the_previous_value():
+    entity, _coordinator = raised_climate()
+    asyncio.run(entity.async_set_temporary_temperature(22.0))
+    assert entity.extra_state_attributes["raise_previous_target"] == 21.0
+    assert entity._attr_target_temperature == 22.0
+
+
+def test_raise_value_stays_until_controme_had_time_to_report_it():
+    entity, _coordinator = raised_climate()
+    entity._update_from_data({"temperatur": 21.7, "solltemperatur": 21.0, "betriebsart": "Heating"})
+    assert entity._attr_target_temperature == 21.5
+
+
+def test_raise_forgotten_when_controme_reports_another_value():
+    entity, _coordinator = raised_climate()
+    room = {"temperatur": 21.7, "solltemperatur": 21.0, "betriebsart": "Heating"}
+    # Controme may still report the old value right after the write
+    entity._update_from_data(room)
+    assert "raise_until" in entity.extra_state_attributes
+    entity._raise["since"] -= timedelta(seconds=climate.RAISE_REPORT_SECONDS)
+    entity._update_from_data({**room, "solltemperatur": 21.5})
+    assert "raise_until" in entity.extra_state_attributes
+    entity._update_from_data(room)
+    assert "raise_until" not in entity.extra_state_attributes
+
+
+def test_raise_stays_after_its_end_while_controme_reports_the_value():
+    entity, _coordinator = raised_climate()
+    entity._raise["since"] -= timedelta(hours=1)
+    entity._raise["until"] -= timedelta(hours=1)
+    entity._update_from_data({"temperatur": 21.7, "solltemperatur": 21.5, "betriebsart": "Heating"})
+    assert "raise_until" in entity.extra_state_attributes
+
+
+def test_set_temperature_ends_a_remembered_raise():
+    entity, _coordinator = raised_climate()
+    asyncio.run(entity.async_set_temperature(temperature=21.5))
+    assert "raise_until" not in entity.extra_state_attributes
+
+
+def test_reset_sends_the_previous_value_of_a_raise():
+    entity, _coordinator = raised_climate()
+    SESSION.posts.clear()
+    asyncio.run(entity.async_reset_temporary_temperature())
+    assert len(SESSION.posts) == 1
+    assert SESSION.posts[0]["data"] == {"soll": "21.0", "user": USER, "password": PASSWORD}
+    assert "/soll/13/" in SESSION.posts[0]["url"]
+    assert entity._attr_target_temperature == 21.0
+    assert "raise_until" not in entity.extra_state_attributes
+
+
+def restored_climate(attributes, target=21.5):
+    entity, _coordinator = make_climate({"id": 13, "name": "Testraum", "temperatur": 21.7, "solltemperatur": target})
+    entity.last_extra_data = None if attributes is None else ha_stubs.RestoredExtraData(attributes)
+    asyncio.run(entity._async_restore_raise())
+    return entity
+
+
+def test_raise_restored_after_a_restart_only_while_reported():
+    saved = {"temperature": 21.5, "previous": 21.0, "until": "2026-11-04T12:00:00+00:00"}
+    assert restored_climate(saved).extra_state_attributes["raise_previous_target"] == 21.0
+    assert "raise_until" not in restored_climate(saved, target=21.0).extra_state_attributes
+    assert "raise_until" not in restored_climate(None).extra_state_attributes
+    assert "raise_until" not in restored_climate({"temperature": 21.5}).extra_state_attributes
+    assert "raise_until" not in restored_climate({**saved, "until": "nonsense"}).extra_state_attributes
+
+
+def test_restored_raise_with_a_future_end_is_forgotten_when_another_value_is_reported():
+    future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    entity = restored_climate({"temperature": 21.5, "previous": 21.0, "until": future})
+    entity._raise["since"] -= timedelta(seconds=climate.RAISE_REPORT_SECONDS)
+    entity._update_from_data({"temperatur": 21.7, "solltemperatur": 21.0, "betriebsart": "Heating"})
+    assert "raise_until" not in entity.extra_state_attributes
+
+
+def test_restore_data_of_a_running_raise():
+    entity, _coordinator = raised_climate()
+    stored = entity.extra_restore_state_data.as_dict()
+    assert stored["temperature"] == 21.5 and stored["previous"] == 21.0
+    assert datetime.fromisoformat(stored["until"]) == entity._raise["until"]
+    asyncio.run(entity.async_set_temperature(temperature=21.0))
+    assert entity.extra_restore_state_data is None
+
+
+# S9: weekly schedules
+from custom_components.controme import schedule  # noqa: E402
+
+TZ = timezone(timedelta(hours=1))
+WORKDAY = [{"time": "06:00", "temperature": 21.0}, {"time": "22:00", "temperature": 18.0}]
+WEEK = [list(WORKDAY) for _ in range(5)] + [[], [{"time": "08:00", "temperature": 20.5}]]
+
+
+class TaskHass:
+    """hass with async_create_task: the coroutines are collected and run by the test."""
+
+    def __init__(self):
+        self.tasks = []
+
+    def async_create_task(self, coroutine):
+        self.tasks.append(coroutine)
+
+    def run_tasks(self):
+        while self.tasks:
+            asyncio.run(self.tasks.pop(0))
+
+
+def scheduled_climate(room=None):
+    entity, coordinator = make_climate(room)
+    entity.hass = TaskHass()
+    manager = schedule.ScheduleManager(entity.hass, "entry1", lambda entity_id: True)
+    coordinator.schedule_manager = manager
+    asyncio.run(entity.async_added_to_hass())
+    return entity, coordinator, manager
+
+
+def test_schedule_validation():
+    days = schedule.validate_days([[{"time": "22:00", "temperature": "18"}, {"time": "06:00", "temperature": 21}]]
+                                  + [[] for _ in range(6)])
+    assert days[0] == [{"time": "06:00", "temperature": 21.0}, {"time": "22:00", "temperature": 18.0}]
+    point = {"time": "06:00", "temperature": 21.0}
+    for bad in (
+        [], [[]] * 6, [[]] * 8, "x", [None] + [[]] * 6,
+        [[point, dict(point)]] + [[]] * 6,                                  # same time twice
+        [[{"time": "6:00", "temperature": 21.0}]] + [[]] * 6,
+        [[{"time": "24:00", "temperature": 21.0}]] + [[]] * 6,
+        [[{"time": "06:00", "temperature": 21.3}]] + [[]] * 6,
+        [[{"time": "06:00", "temperature": 31}]] + [[]] * 6,
+        [[{"time": "06:00", "temperature": True}]] + [[]] * 6,
+        [[{"time": "06:00"}]] + [[]] * 6,
+        [[{**point, "extra": 1}]] + [[]] * 6,
+        [[{"time": f"{h:02d}:00", "temperature": 20.0} for h in range(13)]] + [[]] * 6,
+    ):
+        raises(ha_stubs.Invalid, schedule.validate_days, bad)
+
+
+def test_schedule_due_and_next_switch():
+    plan = {"enabled": True, "days": schedule.validate_days(WEEK)}
+    monday = datetime(2026, 12, 7, 6, 0, tzinfo=TZ)
+    assert monday.weekday() == 0
+    assert schedule.due_temperature(plan, monday) == 21.0
+    assert schedule.due_temperature(plan, monday + timedelta(minutes=1)) is None
+    assert schedule.next_switch(plan, monday) == (monday.replace(hour=22), 18.0)
+    friday_night = datetime(2026, 12, 11, 23, 0, tzinfo=TZ)
+    # Saturday is empty, the next point is Sunday 08:00
+    assert schedule.next_switch(plan, friday_night) == (datetime(2026, 12, 13, 8, 0, tzinfo=TZ), 20.5)
+    # One point a week is found again a week later
+    single = {"enabled": True, "days": [[{"time": "06:00", "temperature": 21.0}]] + [[]] * 6}
+    assert schedule.next_switch(single, monday) == (monday + timedelta(days=7), 21.0)
+    off = {**plan, "enabled": False}
+    assert schedule.due_temperature(off, monday) is None and schedule.next_switch(off, monday) is None
+    assert schedule.due_temperature(None, monday) is None
+
+
+def test_schedule_switch_sets_the_permanent_target():
+    reset()
+    entity, coordinator, manager = scheduled_climate()
+    entity._attr_target_temperature = 19.0
+    manager.schedules[entity._attr_unique_id] = {"enabled": True, "days": schedule.validate_days(WEEK)}
+    asyncio.run(manager._async_tick(datetime(2026, 12, 7, 5, 0, tzinfo=timezone.utc)))  # 06:00 local
+    assert SESSION.posts[0]["url"] == "http://controme.local/set/json/v1/1/soll/13/"
+    assert SESSION.posts[0]["data"]["soll"] == "21.0"
+    assert len(SESSION.posts) == 1
+    # Not due: nothing; the same value again: nothing
+    reset()
+    asyncio.run(manager._async_tick(datetime(2026, 12, 7, 5, 1, tzinfo=timezone.utc)))
+    entity._attr_target_temperature = 21.0
+    asyncio.run(manager._async_tick(datetime(2026, 12, 7, 5, 0, tzinfo=timezone.utc)))
+    assert SESSION.posts == []
+
+
+def test_schedule_skips_rooms_the_panel_may_not_change():
+    reset()
+    entity, coordinator, manager = scheduled_climate()
+    manager._is_allowed = lambda entity_id: False
+    manager.schedules[entity._attr_unique_id] = {"enabled": True, "days": schedule.validate_days(WEEK)}
+    asyncio.run(manager._async_tick(datetime(2026, 12, 7, 5, 0, tzinfo=timezone.utc)))
+    assert SESSION.posts == []
+    # Unavailable room or disabled schedule: nothing either
+    manager._is_allowed = lambda entity_id: True
+    coordinator.last_update_success = False
+    asyncio.run(manager._async_tick(datetime(2026, 12, 7, 5, 0, tzinfo=timezone.utc)))
+    coordinator.last_update_success = True
+    manager.schedules[entity._attr_unique_id]["enabled"] = False
+    asyncio.run(manager._async_tick(datetime(2026, 12, 7, 5, 0, tzinfo=timezone.utc)))
+    assert SESSION.posts == []
+
+
+def test_schedule_write_error_is_logged_not_raised():
+    reset()
+    entity, coordinator, manager = scheduled_climate()
+    entity._attr_target_temperature = 19.0
+    manager.schedules[entity._attr_unique_id] = {"enabled": True, "days": schedule.validate_days(WEEK)}
+    SESSION.post_responses.append(FakeResponse(status=500, text="error"))
+    asyncio.run(manager._async_tick(datetime(2026, 12, 7, 5, 0, tzinfo=timezone.utc)))
+    assert any("could not set" in message for message in LOGS.messages)
+
+
+def test_schedule_during_a_raise_becomes_the_return_value():
+    reset()
+    entity, coordinator, manager = scheduled_climate()
+    asyncio.run(entity.async_set_temporary_temperature(22.5, 60))
+    SESSION.posts.clear()
+    asyncio.run(entity.async_apply_schedule(18.0))
+    assert SESSION.posts == []
+    attributes = entity.extra_state_attributes
+    assert attributes["schedule_return_target"] == 18.0 and "raise_until" in attributes
+    # The reset sends the switching point, not the value before the raise
+    asyncio.run(entity.async_reset_temporary_temperature())
+    assert SESSION.posts[0]["data"]["soll"] == "18.0"
+    assert "schedule_return_target" not in entity.extra_state_attributes
+
+
+def test_schedule_return_set_when_the_raise_ends_by_itself():
+    reset()
+    entity, coordinator, manager = scheduled_climate()
+    manager.schedules[entity._attr_unique_id] = {"enabled": True, "days": schedule.validate_days(WEEK)}
+    asyncio.run(entity.async_set_temporary_temperature(22.5, 60))
+    asyncio.run(entity.async_apply_schedule(18.0))
+    SESSION.posts.clear()
+    # Controme returns to its own permanent value after the raise
+    entity._raise["since"] -= timedelta(seconds=climate.RAISE_REPORT_SECONDS)
+    coordinator.data[0]["raeume"][0]["solltemperatur"] = 21.0
+    entity._handle_coordinator_update()
+    entity.hass.run_tasks()
+    assert [post["data"]["soll"] for post in SESSION.posts] == ["18.0"]
+    assert "schedule_return_target" not in entity.extra_state_attributes
+    # A second update does not send it again
+    entity._handle_coordinator_update()
+    entity.hass.run_tasks()
+    assert len(SESSION.posts) == 1
+
+
+def test_schedule_waits_for_a_temporary_value_reported_by_controme():
+    reset()
+    room = {"id": 13, "name": "Testraum", "temperatur": 21.7, "solltemperatur": 23.0,
+            "betriebsart": "Heating", "is_temporary_mode": True, "perm_solltemperatur": 21.0}
+    entity, coordinator, manager = scheduled_climate(room)
+    manager.schedules[entity._attr_unique_id] = {"enabled": True, "days": schedule.validate_days(WEEK)}
+    asyncio.run(entity.async_apply_schedule(18.0))
+    assert SESSION.posts == []
+    room.update({"is_temporary_mode": False, "solltemperatur": 21.0})
+    entity._handle_coordinator_update()
+    entity.hass.run_tasks()
+    assert [post["data"]["soll"] for post in SESSION.posts] == ["18.0"]
+
+
+def test_keeping_the_raise_drops_the_return_value():
+    reset()
+    entity, coordinator, manager = scheduled_climate()
+    asyncio.run(entity.async_set_temporary_temperature(22.5, 60))
+    asyncio.run(entity.async_apply_schedule(18.0))
+    asyncio.run(entity.async_set_temperature(temperature=22.5))
+    assert "schedule_return_target" not in entity.extra_state_attributes
+    entity._handle_coordinator_update()
+    entity.hass.run_tasks()
+    assert [post["data"].get("soll") for post in SESSION.posts if "soll" in post["data"]] == ["22.5"]
+
+
+def test_schedule_return_restored_also_without_its_raise():
+    entity, coordinator, manager = scheduled_climate()
+    asyncio.run(entity.async_set_temporary_temperature(21.5, 60))
+    asyncio.run(entity.async_apply_schedule(18.0))
+    stored = entity.extra_restore_state_data.as_dict()
+    assert stored["schedule_return"] == 18.0
+    assert restored_climate(stored).extra_state_attributes["schedule_return_target"] == 18.0
+    # The raise ended while Home Assistant was down: the value stays and is set with the next update
+    assert restored_climate(stored, target=21.0).extra_state_attributes["schedule_return_target"] == 18.0
+    # A temporary value of the firmware has no raise, the value is stored on its own
+    room = {"id": 13, "name": "Testraum", "temperatur": 21.7, "solltemperatur": 23.0,
+            "betriebsart": "Heating", "is_temporary_mode": True}
+    entity, coordinator, manager = scheduled_climate(room)
+    asyncio.run(entity.async_apply_schedule(18.0))
+    assert entity.extra_restore_state_data.as_dict() == {"schedule_return": 18.0}
+
+
+def test_restored_schedule_return_is_set_after_the_restart():
+    reset()
+    entity, coordinator, manager = scheduled_climate()
+    manager.schedules[entity._attr_unique_id] = {"enabled": True, "days": schedule.validate_days(WEEK)}
+    entity.last_extra_data = ha_stubs.RestoredExtraData({"schedule_return": 18.0})
+    asyncio.run(entity._async_restore_raise())
+    entity._handle_coordinator_update()
+    entity.hass.run_tasks()
+    assert [post["data"]["soll"] for post in SESSION.posts] == ["18.0"]
+
+
+def test_schedule_return_dropped_when_the_schedule_may_not_switch():
+    for change in ("disabled", "removed", "not_allowed"):
+        reset()
+        entity, coordinator, manager = scheduled_climate()
+        unique_id = entity._attr_unique_id
+        manager.schedules[unique_id] = {"enabled": True, "days": schedule.validate_days(WEEK)}
+        asyncio.run(entity.async_set_temporary_temperature(22.5, 60))
+        asyncio.run(entity.async_apply_schedule(18.0))
+        if change == "disabled":
+            asyncio.run(manager.async_save_room(unique_id, False, schedule.validate_days(WEEK)))
+            assert "schedule_return_target" not in entity.extra_state_attributes, change
+        elif change == "removed":
+            asyncio.run(manager.async_save_room(unique_id, True, [[] for _ in range(7)]))
+            assert "schedule_return_target" not in entity.extra_state_attributes, change
+        else:
+            manager._is_allowed = lambda entity_id: False
+        SESSION.posts.clear()
+        entity._raise["since"] -= timedelta(seconds=climate.RAISE_REPORT_SECONDS)
+        coordinator.data[0]["raeume"][0]["solltemperatur"] = 21.0
+        entity._handle_coordinator_update()
+        entity.hass.run_tasks()
+        assert SESSION.posts == [], change
+        assert "schedule_return_target" not in entity.extra_state_attributes, change
+
+
+def test_failed_schedule_return_write_is_tried_again():
+    reset()
+    entity, coordinator, manager = scheduled_climate()
+    manager.schedules[entity._attr_unique_id] = {"enabled": True, "days": schedule.validate_days(WEEK)}
+    entity._schedule_return = 18.0
+    SESSION.post_responses.append(FakeResponse(status=500, text="error"))
+    entity._handle_coordinator_update()
+    entity.hass.run_tasks()
+    assert entity._schedule_return == 18.0
+    entity._handle_coordinator_update()
+    entity.hass.run_tasks()
+    assert [post["data"]["soll"] for post in SESSION.posts] == ["18.0", "18.0"]
+    assert entity._schedule_return is None
+
+
+def test_failed_schedule_write_not_retried_after_another_target():
+    entity, coordinator, manager = scheduled_climate()
+    manager.schedules[entity._attr_unique_id] = {"enabled": True, "days": schedule.validate_days(WEEK)}
+
+    async def failing_write_while_user_sets_a_target(**kwargs):
+        entity._target_writes += 1  # the user's successful write lands in the meantime
+        raise ha_stubs.HomeAssistantError("timeout")
+
+    entity.async_set_temperature = failing_write_while_user_sets_a_target
+    asyncio.run(entity._async_set_schedule_value(18.0))
+    assert entity._schedule_return is None
+    # Without another write in between the value is kept for the retry
+    async def failing_write(**kwargs):
+        raise ha_stubs.HomeAssistantError("timeout")
+
+    entity.async_set_temperature = failing_write
+    asyncio.run(entity._async_set_schedule_value(18.0))
+    assert entity._schedule_return == 18.0
+
+
+def test_restored_schedule_return_equal_to_the_target_is_not_sent():
+    reset()
+    entity, coordinator, manager = scheduled_climate()
+    manager.schedules[entity._attr_unique_id] = {"enabled": True, "days": schedule.validate_days(WEEK)}
+    entity._schedule_return = 21.0
+    entity._handle_coordinator_update()
+    entity.hass.run_tasks()
+    assert SESSION.posts == [] and entity._schedule_return is None
+
+
+def test_schedule_tick_continues_after_an_unexpected_error():
+    calls = []
+
+    class Broken:
+        entity_id = "climate.broken"
+
+        async def async_apply_schedule(self, temperature):
+            raise RuntimeError("boom")
+
+    class Working:
+        entity_id = "climate.working"
+
+        async def async_apply_schedule(self, temperature):
+            calls.append(temperature)
+
+    manager = schedule.ScheduleManager(None, "entry1", lambda entity_id: True)
+    days = schedule.validate_days(WEEK)
+    for unique_id, room in (("a", Broken()), ("b", Working())):
+        manager.schedules[unique_id] = {"enabled": True, "days": days}
+        manager.async_register_room(unique_id, room)
+    asyncio.run(manager._async_tick(datetime(2026, 12, 7, 5, 0, tzinfo=timezone.utc)))
+    assert calls == [21.0]
+
+
+def test_schedule_attributes_and_unrecorded():
+    entity, coordinator, manager = scheduled_climate()
+    assert not any(key.startswith("schedule_") for key in entity.extra_state_attributes)
+    manager.schedules[entity._attr_unique_id] = {"enabled": True, "days": schedule.validate_days(WEEK)}
+    attributes = entity.extra_state_attributes
+    assert attributes["schedule_enabled"] is True
+    assert attributes["schedule_next_temperature"] in (21.0, 18.0, 20.5)
+    assert datetime.fromisoformat(attributes["schedule_next"]) > datetime.now(timezone.utc)
+    manager.schedules[entity._attr_unique_id]["enabled"] = False
+    attributes = entity.extra_state_attributes
+    assert attributes["schedule_enabled"] is False and "schedule_next" not in attributes
+    assert {"schedule_enabled", "schedule_next", "schedule_next_temperature",
+            "schedule_return_target"} <= climate.ContromeClimate._unrecorded_attributes
+
+
+def test_schedule_store_load_save_and_remove():
+    ha_stubs.STORES.clear()
+    entity, coordinator, manager = scheduled_climate()
+    days = schedule.validate_days(WEEK)
+    asyncio.run(manager.async_save_room(entity._attr_unique_id, True, days))
+    assert ha_stubs.STORES["controme.schedules.entry1"] == {"rooms": {entity._attr_unique_id: {"enabled": True, "days": days}}}
+    assert manager.entity_schedules() == {entity.entity_id: {"enabled": True, "days": days}}
+    # Loaded again by a new manager; an unreadable room is dropped
+    ha_stubs.STORES["controme.schedules.entry1"]["rooms"]["broken"] = {"enabled": True, "days": "x"}
+    other = schedule.ScheduleManager(None, "entry1", lambda entity_id: True)
+    asyncio.run(other.async_load())
+    assert other.schedules == {entity._attr_unique_id: {"enabled": True, "days": days}}
+    # Without switching points the room schedule is removed
+    asyncio.run(manager.async_save_room(entity._attr_unique_id, True, [[] for _ in range(7)]))
+    assert ha_stubs.STORES["controme.schedules.entry1"] == {"rooms": {}}
+    # Unregistered on removal
+    entity.simulate_remove()
+    assert manager.entity_schedules() == {}
+
+
+def test_schedule_tick_start_and_stop():
+    ha_stubs.TIME_CHANGE.clear()
+    manager = schedule.ScheduleManager(None, "entry1", lambda entity_id: True)
+    manager.async_start()
+    manager.async_start()
+    assert len(ha_stubs.TIME_CHANGE) == 1 and ha_stubs.TIME_CHANGE[0]["kwargs"] == {"second": 0}
+    manager.async_stop()
+    assert ha_stubs.TIME_CHANGE[0]["cancelled"]
+
+
+def schedule_hass(write_entities, manager):
+    hass = PanelHass(write_entities)
+    hass.entry.runtime_data = type("Runtime", (), {"schedule_manager": manager})()
+    for registered in hass.entities.values():
+        registered.unique_id = f"unique-{registered.entity_id}"
+    install_registry(hass)
+    return hass
+
+
+def save_schedule(hass, **fields):
+    handler = websocket.websocket_panel_save_schedule
+    msg = ha_stubs.validate_schema(handler.ws_schema, {"type": SAVE_SCHEDULE_COMMAND, **fields})
+    msg["id"] = 9
+    connection = PanelConnection()
+    asyncio.run(handler(hass, connection, msg))
+    return connection
+
+
+def test_panel_save_schedule_allowed_room_only():
+    reset()
+    ha_stubs.STORES.clear()
+    manager = schedule.ScheduleManager(None, "entry1", lambda entity_id: True)
+    hass = schedule_hass([ROOM], manager)
+    connection = save_schedule(hass, entity_id=ROOM, enabled=True, days=WEEK)
+    assert connection.results == [(9, None)]
+    assert manager.schedules == {f"unique-{ROOM}": {"enabled": True, "days": schedule.validate_days(WEEK)}}
+    # Not on the allowlist: refused, nothing stored, nothing sent
+    manager = schedule.ScheduleManager(None, "entry1", lambda entity_id: True)
+    hass = schedule_hass([OTHER_ROOM], manager)
+    err = raises(ha_stubs.ServiceValidationError, save_schedule, hass, entity_id=ROOM, enabled=True, days=WEEK)
+    assert err.translation_key == "panel_write_not_allowed"
+    assert manager.schedules == {} and hass.calls == [] and SESSION.posts == []
+    for fields in ({"entity_id": ROOM, "enabled": "yes", "days": WEEK},
+                   {"entity_id": ROOM, "enabled": 1, "days": WEEK},
+                   {"entity_id": ROOM, "enabled": True, "days": WEEK[:6]},
+                   {"entity_id": ROOM, "enabled": True},
+                   {"entity_id": ROOM, "enabled": True, "days": WEEK, "extra": 1}):
+        raises(ha_stubs.Invalid, save_schedule, schedule_hass([ROOM], manager), **fields)
+    assert manager.schedules == {}
+
+
+def test_panel_schedules_by_entity_id():
+    entity, coordinator, manager = scheduled_climate()
+    manager.schedules[entity._attr_unique_id] = {"enabled": True, "days": schedule.validate_days(WEEK)}
+    manager.schedules["not-loaded"] = {"enabled": True, "days": schedule.validate_days(WEEK)}
+    for state, expected in ((LOADED, {entity.entity_id: manager.schedules[entity._attr_unique_id]}),
+                            ("NOT_LOADED", {})):
+        hass = PanelHass([ROOM], state=state)
+        hass.entry.runtime_data = coordinator
+        connection = PanelConnection()
+        websocket.websocket_panel_schedules(hass, connection, {"id": 5, "type": SCHEDULES_COMMAND})
+        assert connection.results == [(5, {"schedules": expected})]
+        assert PASSWORD not in json.dumps(connection.results)
+
+
+def test_panel_reset_expects_the_schedule_return_value():
+    hass = PanelHass([ROOM], attributes={"temperature": 22.5, "raise_previous_target": 21.0,
+                                         "permanent_target_temperature": 21.0, "schedule_return_target": 18.0})
+    err = raises(ha_stubs.ServiceValidationError, panel_action, hass,
+                 websocket.websocket_panel_reset_temporary_temperature, RESET_COMMAND, 21.0)
+    assert err.translation_key == "panel_value_changed" and hass.calls == []
+    panel_action(hass, websocket.websocket_panel_reset_temporary_temperature, RESET_COMMAND, 18.0)
+    assert hass.calls[0][1] == "reset_temporary_temperature"
 
 
 def run(namespace):

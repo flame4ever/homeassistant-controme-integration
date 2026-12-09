@@ -21,6 +21,10 @@ DEFAULT_STALE_THRESHOLD: Final = 15
 MIN_STALE_THRESHOLD: Final = 5
 MAX_STALE_THRESHOLD: Final = 1440
 
+# Option: climate entities the dashboard panel may write to. Missing = every room of the entry,
+# an empty list = everything is read only
+CONF_PANEL_WRITE_ENTITIES: Final = "panel_write_entities"
+
 # Entity services of the climate entities
 SERVICE_SET_TEMPORARY_TEMPERATURE: Final = "set_temporary_temperature"
 SERVICE_ACTIVATE_SCENE: Final = "activate_scene"
@@ -50,6 +54,8 @@ SENSOR_TYPE_CONTROL_DEVIATION = "control_deviation"
 SENSOR_TYPE_VALVE = "valve"
 # Further sensors of a room from "sensoren" are "sensor_{name}" (return sensors "return_{name}")
 SENSOR_TYPE_ROOM_SENSOR_PREFIX = "sensor_"
+# One sensor per output of a room from /outs/ is "output_{key}" with the stripped key
+SENSOR_TYPE_OUTPUT_PREFIX = "output_"
 
 SENSOR_TYPES = {
     SENSOR_TYPE_CURRENT: "temperatur",

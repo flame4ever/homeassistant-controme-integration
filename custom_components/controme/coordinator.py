@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import SHORT_REQUEST_TIMEOUT, async_get_json, scenes_read_url
+from .api import SHORT_REQUEST_TIMEOUT, async_get_json, rooms_read_url, scenes_read_url
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -19,6 +19,8 @@ OUTS_REQUEST_TIMEOUT = ClientTimeout(total=5)
 # Scenes change rarely: the list is read during setup, then at most every 10 minutes
 # and with the next update after activate_scene
 SCENES_REFRESH_SECONDS = 600
+# The room icons from /rooms/ are only cosmetic and read as rarely as the scenes
+ROOM_ICONS_REFRESH_SECONDS = 600
 
 type ContromeConfigEntry = ConfigEntry["ContromeDataUpdateCoordinator"]
 
@@ -40,13 +42,19 @@ class ContromeDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             name=DOMAIN,
             update_interval=timedelta(seconds=60),
         )
-        self._base_url = base_url
+        # Entries of early versions may hold a trailing slash
+        self._base_url = base_url.rstrip('/')
         self._house_id = house_id
         # Device registry ID of the Controme hub, set in async_setup_entry
         self.hub_device_id: str | None = None
         # Last scene list from /temperaturszenen/ (None until it was read once)
         self.scenes: list | None = None
         self._scenes_read_at: float | None = None
+        # Icon names from /rooms/ by (floor ID, room ID), empty until they were read once
+        self.room_icons: dict = {}
+        self._room_icons_read_at: float | None = None
+        # Weekly schedules of the rooms (schedule.ScheduleManager), set in async_setup_entry
+        self.schedule_manager = None
 
     async def _async_update_data(self) -> Dict[str, Any]:
         """Fetch data from Controme API."""
@@ -57,9 +65,20 @@ class ContromeDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             start_time = self.hass.loop.time()
             async with session.get(endpoint, timeout=REQUEST_TIMEOUT) as response:
                 if response.status != 200:
-                    raise UpdateFailed(f"Error fetching data: {response.status}")
+                    raise UpdateFailed(
+                        translation_domain=DOMAIN,
+                        translation_key="update_failed",
+                        translation_placeholders={"error": f"HTTP {response.status}"},
+                    )
                 data = await response.json(content_type=None)
-                
+            if not isinstance(data, list):
+                # Rooms are read from a list of floors, anything else is not Controme room data
+                raise UpdateFailed(
+                    translation_domain=DOMAIN,
+                    translation_key="update_failed",
+                    translation_placeholders={"error": "no list of floors"},
+                )
+
             fetch_time = self.hass.loop.time() - start_time
             _LOGGER.debug("Finished fetching controme data in %.3f seconds (success: True)", fetch_time)
             
@@ -77,10 +96,15 @@ class ContromeDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             
         except (ClientError, TimeoutError, ValueError) as err:
             # UpdateFailed is logged by the coordinator itself, so no extra error log here
-            raise UpdateFailed(f"Error communicating with API: {err}") from err
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="update_failed",
+                translation_placeholders={"error": str(err) or type(err).__name__},
+            ) from err
 
         await self._async_add_outputs(session, data)
         await self._async_update_scenes()
+        await self._async_update_room_icons()
         return data
 
     def invalidate_scenes(self) -> None:
@@ -133,6 +157,32 @@ class ContromeDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             key = _room_key(floor, room)
             if key in outputs:
                 room["ausgang"] = outputs[key]
+
+    async def _async_update_room_icons(self) -> None:
+        """Read the room icons, throttled to ROOM_ICONS_REFRESH_SECONDS.
+
+        The icons are optional: errors keep the last ones (none until the first
+        successful read) and never fail the update.
+        """
+        now = self.hass.loop.time()
+        if (
+            self._room_icons_read_at is not None
+            and now - self._room_icons_read_at < ROOM_ICONS_REFRESH_SECONDS
+        ):
+            return
+        self._room_icons_read_at = now
+        rooms = await async_get_json(
+            self.hass, rooms_read_url(self._base_url, self._house_id), SHORT_REQUEST_TIMEOUT
+        )
+        if not isinstance(rooms, list):
+            _LOGGER.debug("Could not read the room icons")
+            return
+        icons = {}
+        for floor, room in _iter_floor_rooms(rooms):
+            key = _room_key(floor, room)
+            if key is not None and isinstance(room.get("icon"), str) and room["icon"]:
+                icons[key] = room["icon"]
+        self.room_icons = icons
 
 def _iter_floor_rooms(floors: list):
     """Yield (floor, room) for all floors and rooms that are dicts."""

@@ -1,11 +1,15 @@
 {
     "config": {
+        "flow_title": "{name}",
         "step": {
             "user": {
                 "title": "Controme Setup",
                 "description": "Choose how your Controme system should be found.",
                 "data": {
                     "discovery_method": "Setup method"
+                },
+                "data_description": {
+                    "discovery_method": "Automatic search scans the local network of Home Assistant for a Controme system. Choose manual entry if you know the address or the system is in another network."
                 }
             },
             "manual_entry": {
@@ -53,6 +57,32 @@
                     "password": "Password of this Controme user. The credentials are only checked when something is written (e.g. a temperature is set), not during setup.",
                     "haus_id": "House ID of the Controme system (usually 1)."
                 }
+            },
+            "reauth_confirm": {
+                "title": "Controme credentials",
+                "description": "Controme refused the last change of {system}. Enter the username and password again. They cannot be checked here: Controme only checks them when something is written.",
+                "data": {
+                    "user": "Username",
+                    "password": "Password"
+                },
+                "data_description": {
+                    "user": "Username of a Controme user that may change temperatures.",
+                    "password": "Password of this Controme user."
+                }
+            },
+            "reconfigure": {
+                "title": "Change the Controme connection",
+                "description": "Change the address or the credentials of this Controme system. The house ID cannot be changed, because it is part of all entities; remove and add the integration for another house.",
+                "data": {
+                    "api_url": "API URL",
+                    "user": "Username",
+                    "password": "Password"
+                },
+                "data_description": {
+                    "api_url": "Address of the Controme system, e.g. http://192.168.1.100 (http:// is added if missing).",
+                    "user": "Username of a Controme user that may change temperatures.",
+                    "password": "Password of this Controme user. It is only checked when something is written."
+                }
             }
         },
         "error": {
@@ -61,19 +91,25 @@
             "no_systems_found": "No Controme system was found automatically. Please enter the details manually."
         },
         "abort": {
-            "already_configured": "Device is already configured"
+            "already_configured": "Device is already configured",
+            "reauth_successful": "The credentials were saved.",
+            "reconfigure_successful": "The connection was changed.",
+            "cannot_connect": "The Controme system does not answer.",
+            "already_in_progress": "The setup of this Controme system is already in progress."
         }
     },
     "options": {
         "step": {
             "init": {
                 "title": "Controme Options",
-                "description": "Settings for the transmission monitoring of the Controme sensors.",
+                "description": "Settings for the transmission monitoring of the Controme sensors and the dashboard panel.",
                 "data": {
-                    "stale_threshold": "Stale sensor threshold"
+                    "stale_threshold": "Stale sensor threshold",
+                    "panel_write_entities": "Rooms the panel may change"
                 },
                 "data_description": {
-                    "stale_threshold": "Minutes without a transmission after which a sensor counts as stale (minimum 5, maximum 1440, default 15)."
+                    "stale_threshold": "Minutes without a transmission after which a sensor counts as stale (minimum 5, maximum 1440, default 15).",
+                    "panel_write_entities": "All rooms are selected by default. Only the selected rooms can be changed in the dashboard panel (temporary raise, schedule), all others are read only. This only protects the panel: services, automations and other cards are not restricted, and it is no user permission system. Renaming an entity keeps it on this list."
                 }
             }
         }
@@ -118,6 +154,9 @@
             "valve": {
                 "name": "Valve position"
             },
+            "output": {
+                "name": "Output {output}"
+            },
             "room_sensor": {
                 "name": "{sensor}"
             },
@@ -148,7 +187,7 @@
         },
         "reset_temporary_temperature": {
             "name": "Reset temporary temperature",
-            "description": "Ends a temporary temperature of the selected Controme rooms by sending the permanent target temperature reported by Controme again, each room separately. Only works if the Controme firmware reports the permanent target temperature; otherwise nothing is sent and an error is shown."
+            "description": "Ends a temporary temperature of the selected Controme rooms by sending the permanent target temperature reported by Controme again, or else the value before a raise this integration remembers, each room separately. If neither value is known, nothing is sent and an error is shown."
         },
         "activate_scene": {
             "name": "Activate scene",
@@ -196,8 +235,32 @@
         "scene_applied_to_other_rooms": {
             "message": "Controme reports that scene {scene_id} was also applied to other rooms: {rooms}. Please check these rooms in Controme."
         },
+        "panel_not_a_room": {
+            "message": "The panel can only change Controme climate entities. Nothing was sent."
+        },
+        "panel_entry_not_loaded": {
+            "message": "The Controme integration of this room is not loaded. Nothing was sent."
+        },
+        "panel_no_temporary": {
+            "message": "No temporary temperature is running in this room. Nothing was sent."
+        },
+        "panel_value_changed": {
+            "message": "The value of this room changed in the meantime. Nothing was sent, please check it and try again."
+        },
+        "panel_room_unavailable": {
+            "message": "This room is currently not available. Nothing was sent."
+        },
+        "panel_unauthorized": {
+            "message": "Your Home Assistant user may not change this room. Nothing was sent."
+        },
+        "panel_write_not_allowed": {
+            "message": "This room is not released for changes from the panel (see the Controme options). Nothing was sent."
+        },
         "temporary_reset_unavailable": {
-            "message": "The temporary temperature of room ID {room_id} cannot be reset, because Controme does not report a permanent target temperature. Nothing was sent; set the temperature normally instead."
+            "message": "The temporary temperature of room ID {room_id} cannot be reset, because neither Controme reports a permanent target temperature nor a raise is remembered. Nothing was sent; set the temperature normally instead."
+        },
+        "update_failed": {
+            "message": "The Controme system could not be read ({error})."
         }
     }
 }

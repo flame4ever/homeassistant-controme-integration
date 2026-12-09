@@ -2,6 +2,7 @@
 import json
 import logging
 import math
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components.climate import (
@@ -16,13 +17,17 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import service
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.restore_state import RestoredExtraData, RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
 
 from .api import (
+    ContromeAuthError,
     async_get_json,
     async_post,
     room_write_url,
@@ -33,13 +38,16 @@ from .coordinator import ContromeConfigEntry
 from .helpers import (
     check_scene_for_room,
     find_room,
+    floor_info,
     is_synthetic_room,
     iter_rooms,
+    normalize_outputs,
     parse_mode_end,
     room_labels,
     scenes_for_room,
     to_float,
 )
+from .schedule import next_switch
 from .const import (
     DOMAIN,
     CONF_API_URL,
@@ -56,6 +64,8 @@ _LOGGER = logging.getLogger(__name__)
 PARALLEL_UPDATES = 1
 # Controme reports a temporary temperature only after some seconds, refresh afterwards
 DELAYED_REFRESH_SECONDS = 10
+# A running raise only counts as ended by another value after Controme had this long to report it
+RAISE_REPORT_SECONDS = 30
 
 # Controme documents "heating", "cooling", "off" and "on"; some firmwares report
 # capitalized strings ("Heating") or integers (0 = off, 1 = cooling, 2 = heating).
@@ -93,38 +103,51 @@ def temporary_mode(value: Any) -> bool:
     return bool(value)
 
 async def async_setup_entry(hass: HomeAssistant, entry: ContromeConfigEntry, async_add_entities):
-    """Set up the Controme climate platform."""
-    climate_devices = []
+    """Set up the Controme climate platform, rooms that Controme reports later are added too."""
     coordinator = entry.runtime_data
-    data = coordinator.data
     house_id = entry.data[CONF_HAUS_ID]
+    known: set[str] = set()
 
-    # Process all floors and rooms
-    for floor_id, room_id, room in iter_rooms(data):
-        room_name = room.get("name") or f"Room {room_id}"
-        room["floor_id"] = floor_id
-        room["room_id"] = room_id
+    @callback
+    def _async_add_new_rooms() -> None:
+        """Add a climate entity for every room that has none yet."""
+        climate_devices = []
+        registry = er.async_get(hass)
+        # Process all floors and rooms
+        for floor_id, room_id, room in iter_rooms(coordinator.data):
+            unique_id = f"{house_id}_{floor_id}_{room_id}_climate"
+            # A room whose device was deleted is no longer registered and is created again
+            if unique_id in known and registry.async_get_entity_id("climate", DOMAIN, unique_id) is not None:
+                continue
+            known.add(unique_id)
+            room_name = room.get("name") or f"Room {room_id}"
+            room["floor_id"] = floor_id
+            room["room_id"] = room_id
 
-        device_info = DeviceInfo(
-            identifiers={(DOMAIN, f"{house_id}_{floor_id}_{room_id}")},
-            name=room_name,
-            manufacturer="Controme",
-            model="Room",
-            via_device_id=coordinator.hub_device_id,
-        )
-
-        climate_devices.append(
-            ContromeClimate(
-                coordinator,
-                entry,
-                room,
-                device_info,
+            device_info = DeviceInfo(
+                identifiers={(DOMAIN, f"{house_id}_{floor_id}_{room_id}")},
+                name=room_name,
+                manufacturer="Controme",
+                model="Room",
+                via_device_id=coordinator.hub_device_id,
             )
-        )
 
-    async_add_entities(climate_devices)
+            climate_devices.append(
+                ContromeClimate(
+                    coordinator,
+                    entry,
+                    room,
+                    device_info,
+                )
+            )
 
-class ContromeClimate(CoordinatorEntity, ClimateEntity):
+        if climate_devices:
+            async_add_entities(climate_devices)
+
+    _async_add_new_rooms()
+    entry.async_on_unload(coordinator.async_add_listener(_async_add_new_rooms))
+
+class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
     """Representation of a Controme Climate device."""
 
     _attr_has_entity_name = True
@@ -138,8 +161,13 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
     _attr_hvac_modes = [HVACMode.HEAT]
     _attr_hvac_mode = HVACMode.HEAT
     _attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE
-    # The scene list rarely changes, keep it out of the recorder database
-    _unrecorded_attributes = frozenset({"scenes"})
+    # The scene list rarely changes and the attributes for the panel only describe the
+    # room or change with every update, keep them out of the recorder database
+    _unrecorded_attributes = frozenset({
+        "scenes", "floor_id", "floor_index", "room_id", "floor_name", "room_icon", "outputs",
+        "raise_until", "raise_previous_target",
+        "schedule_enabled", "schedule_next", "schedule_next_temperature", "schedule_return_target",
+    })
 
     def __init__(self, coordinator, config_entry, room_data, device_info):
         """Initialize the climate device."""
@@ -159,6 +187,15 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
         self._synthetic_room = is_synthetic_room(coordinator.data, room_data)
         self._room_present = True
         self._unsub_delayed_refresh = None
+        # The firmware does not report a running raise, so it is remembered here
+        self._raise: dict[str, Any] | None = None
+        # A switching point of the schedule that came during a temporary value,
+        # it is set when the temporary value ends (or ends it with the reset)
+        self._schedule_return: float | None = None
+        self._schedule_task = None
+        # Counts the successful target writes, a failed schedule write only retries if none came since
+        self._target_writes = 0
+        self._schedule_retrying = False
         self._update_from_data(room_data)
 
     def _update_from_data(self, data):
@@ -172,6 +209,35 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
         self._attr_hvac_action = self._hvac_action_from_outputs(data.get("ausgang"))
         self._temporary_attributes = self._temporary_attributes_from_data(data)
         self._room_scenes = self._room_scenes_from_coordinator()
+        self._panel_attributes = self._panel_attributes_from_data(data)
+        self._sync_raise()
+
+    def _sync_raise(self) -> None:
+        """Forget a raise once Controme reports another value (ended early or changed elsewhere)."""
+        if self._raise is None or self._attr_target_temperature == self._raise["temperature"]:
+            return
+        if dt_util.utcnow() - self._raise["since"] >= timedelta(seconds=RAISE_REPORT_SECONDS):
+            self._raise = None
+        else:
+            # Controme has not reported the raise yet, keeping and renewing need its value
+            self._attr_target_temperature = self._raise["temperature"]
+
+    def _panel_attributes_from_data(self, data) -> dict[str, Any]:
+        """Return the room description for the dashboard panel, leaving out what is unknown."""
+        attributes = {"floor_id": self._floor_id, "room_id": self._room_id}
+        floor_index, floor_name = floor_info(self.coordinator.data, self._floor_id)
+        if floor_index is not None:
+            attributes["floor_index"] = floor_index
+        if floor_name is not None:
+            attributes["floor_name"] = floor_name
+        room_icon = self.coordinator.room_icons.get((self._floor_id, self._room_id))
+        if room_icon is not None:
+            attributes["room_icon"] = room_icon
+        # Only if /outs/ reported outputs for this room
+        outputs = normalize_outputs(data.get("ausgang"))
+        if outputs:
+            attributes["outputs"] = outputs
+        return attributes
 
     def _room_scenes_from_coordinator(self) -> list[dict[str, Any]] | None:
         """Return the scenes activate_scene would allow for this room, None while the list is unknown."""
@@ -215,7 +281,83 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
         else:
             self._room_present = True
             self._update_from_data(room)
+            self._apply_schedule_return_if_ended()
         self.async_write_ha_state()
+
+    def _temporary_running(self) -> bool:
+        """Return True while a raise of this integration or a reported temporary value runs."""
+        return self._raise is not None or self._temporary_attributes.get("temporary_mode") is True
+
+    @callback
+    def _apply_schedule_return_if_ended(self) -> None:
+        """Set the remembered switching point once the temporary value has ended.
+
+        Only while the schedule is still active and the panel may still change the room;
+        otherwise the remembered value is dropped.
+        """
+        if self._schedule_return is None or self._temporary_running():
+            return
+        temperature = self._schedule_return
+        self._schedule_return = None
+        manager = self._schedule_manager()
+        if manager is None or not manager.may_switch(self._attr_unique_id, self.entity_id):
+            _LOGGER.debug("Schedule value %s for room %s dropped, the schedule may not switch it", temperature, self._room_id)
+            return
+        if temperature == self._attr_target_temperature:
+            return
+        _LOGGER.debug("Temporary value of room %s ended, setting the schedule value %s", self._room_id, temperature)
+        self._schedule_task = self.hass.async_create_task(self._async_set_schedule_value(temperature))
+
+    async def _async_set_schedule_value(self, temperature: float) -> None:
+        """Write a switching point as permanent target; after an error it is tried again with the next update."""
+        writes = self._target_writes
+        try:
+            await self.async_set_temperature(**{ATTR_TEMPERATURE: temperature})
+            self._schedule_retrying = False
+        except HomeAssistantError as err:
+            # Warn once, the retries with every update only at debug level
+            log = _LOGGER.debug if self._schedule_retrying else _LOGGER.warning
+            log("Schedule value %s °C for room %s could not be set: %s", temperature, self._room_id, err)
+            # Not again if another target was set in the meantime
+            if self._schedule_return is None and self._target_writes == writes:
+                self._schedule_return = temperature
+                self._schedule_retrying = True
+        finally:
+            self._schedule_task = None
+
+    @callback
+    def async_clear_schedule_return(self) -> None:
+        """Forget a remembered switching point (schedule switched off or removed)."""
+        if self._schedule_return is not None:
+            self._schedule_return = None
+            self.async_write_ha_state()
+
+    @callback
+    def _cancel_schedule_task(self) -> None:
+        """Cancel a pending write of a switching point (removal or unload)."""
+        if self._schedule_task is not None and not self._schedule_task.done():
+            self._schedule_task.cancel()
+        self._schedule_task = None
+
+    def _schedule_manager(self):
+        return getattr(self.coordinator, "schedule_manager", None)
+
+    async def async_apply_schedule(self, temperature: float) -> None:
+        """Apply a due switching point (called by the schedule every minute it is due).
+
+        During a temporary value the point becomes the value to return to, the
+        temporary value keeps running. Otherwise it is set as permanent target.
+        """
+        if self._synthetic_room or not self.available:
+            _LOGGER.debug("Schedule value %s not applied, room %s is not available", temperature, self._room_id)
+            return
+        if self._temporary_running():
+            self._schedule_return = temperature
+            self.async_write_ha_state()
+            return
+        if temperature == self._attr_target_temperature:
+            return
+        await self.async_set_temperature(**{ATTR_TEMPERATURE: temperature})
 
     @property
     def available(self) -> bool:
@@ -230,14 +372,41 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Return the temporary mode attributes if Controme reports them, and the room's scenes."""
-        if self._room_scenes is None:
-            return self._temporary_attributes
-        return {**self._temporary_attributes, "scenes": self._room_scenes}
+        """Return the temporary mode attributes if Controme reports them, the scenes and room data."""
+        attributes = {**self._temporary_attributes, **self._panel_attributes}
+        if self._raise is not None:
+            attributes["raise_until"] = self._raise["until"].isoformat()
+            attributes["raise_previous_target"] = self._raise["previous"]
+        attributes.update(self._schedule_attributes())
+        if self._room_scenes is not None:
+            attributes["scenes"] = self._room_scenes
+        return attributes
+
+    def _schedule_attributes(self) -> dict[str, Any]:
+        """Return whether the room has an active schedule, its next point and a remembered value."""
+        attributes: dict[str, Any] = {}
+        manager = self._schedule_manager()
+        schedule = manager.get(self._attr_unique_id) if manager is not None else None
+        if schedule is not None:
+            attributes["schedule_enabled"] = schedule["enabled"]
+            upcoming = next_switch(schedule, dt_util.now())
+            if upcoming is not None:
+                attributes["schedule_next"] = upcoming[0].isoformat()
+                attributes["schedule_next_temperature"] = upcoming[1]
+        if self._schedule_return is not None:
+            attributes["schedule_return_target"] = self._schedule_return
+        return attributes
 
     async def _async_write(self, endpoint: str, data: dict[str, Any]) -> str:
         """Send a write request for this room via the central API helper."""
-        return await async_post(self.hass, self._base_url, endpoint, data, self._user, self._password)
+        try:
+            return await async_post(self.hass, self._base_url, endpoint, data, self._user, self._password)
+        except ContromeAuthError:
+            # The credentials are only checked when writing: ask for new ones
+            entry = self.hass.config_entries.async_get_entry(self._entry_id)
+            if entry is not None:
+                entry.async_start_reauth(self.hass)
+            raise
 
     def _check_real_room(self) -> None:
         """Raise ServiceValidationError for floors without rooms and rooms without ID."""
@@ -280,6 +449,10 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
 
         # Set local value immediately for responsive UI
         self._attr_target_temperature = temperature
+        self._target_writes += 1
+        self._raise = None
+        # A new permanent target replaces a remembered switching point
+        self._schedule_return = None
         self.async_write_ha_state()
 
         # Request a data refresh to update all entities
@@ -294,6 +467,8 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
         """
         self._check_entry_loaded()
         self._check_real_room()
+        # A new raise during a running one still returns to the value before the first one
+        previous = self._raise["previous"] if self._raise else self._attr_target_temperature
         await self._async_write(
             room_write_url(self._base_url, self._house_id, "ziel", self._room_id),
             {
@@ -302,6 +477,18 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
             },
         )
 
+        now = dt_util.utcnow()
+        if duration is not None and previous is not None:
+            until = now + timedelta(minutes=duration)
+        else:
+            # Without a duration the end stays unknown, a running raise keeps its value to return to
+            until = self._raise["until"] if self._raise else None
+        self._raise = None if until is None else {
+            "temperature": temperature,
+            "previous": previous,
+            "until": until,
+            "since": now,
+        }
         # Show the value right away; Controme reports it only after a few seconds,
         # an immediate refresh would jump back to the old value
         self._attr_target_temperature = temperature
@@ -312,9 +499,9 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
         """End a temporary temperature (service controme.reset_temporary_temperature).
 
         Controme has no reset call; a normal soll write ends the temporary value.
-        The permanent target temperature reported by Controme ("perm_solltemperatur")
-        is sent again, so the permanent value itself does not change. Without it
-        nothing is sent.
+        The permanent target temperature reported by Controme ("perm_solltemperatur"),
+        or else the value before a raise of this integration, is sent again, so the
+        permanent value itself does not change. Without one of them nothing is sent.
         """
         self._check_entry_loaded()
         self._check_real_room()
@@ -322,7 +509,12 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
         if "is_temporary_mode" in room and not temporary_mode(room["is_temporary_mode"]):
             _LOGGER.debug("Room %s has no temporary temperature, nothing to reset", self._room_id)
             return
-        permanent = to_float(room.get("perm_solltemperatur"))
+        # A switching point that came during the temporary value wins over the old target
+        permanent = self._schedule_return
+        if permanent is None:
+            permanent = to_float(room.get("perm_solltemperatur"))
+        if permanent is None and self._raise is not None:
+            permanent = self._raise["previous"]
         if permanent is None or not math.isfinite(permanent):
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
@@ -336,6 +528,8 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
         )
         # Controme reports the end of the temporary value only after some seconds
         self._attr_target_temperature = permanent
+        self._raise = None
+        self._schedule_return = None
         self.async_write_ha_state()
         self._schedule_delayed_refresh()
 
@@ -432,3 +626,42 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity):
         """Register the cancellation of a pending delayed refresh for removal/unload."""
         await super().async_added_to_hass()
         self.async_on_remove(self._cancel_delayed_refresh)
+        self.async_on_remove(self._cancel_schedule_task)
+        manager = self._schedule_manager()
+        if manager is not None:
+            self.async_on_remove(manager.async_register_room(self._attr_unique_id, self))
+        await self._async_restore_raise()
+
+    @property
+    def extra_restore_state_data(self) -> RestoredExtraData | None:
+        """Store a running raise and a remembered switching point, also while unavailable."""
+        data: dict[str, Any] = {}
+        if self._raise is not None:
+            data.update({
+                "temperature": self._raise["temperature"],
+                "previous": self._raise["previous"],
+                "until": self._raise["until"].isoformat(),
+            })
+        if self._schedule_return is not None:
+            data["schedule_return"] = self._schedule_return
+        return RestoredExtraData(data) if data else None
+
+    async def _async_restore_raise(self) -> None:
+        """Remember a raise across a restart as long as Controme still reports its value."""
+        stored = await self.async_get_last_extra_data()
+        if stored is None:
+            return
+        data = stored.as_dict()
+        # A switching point that came during a temporary value: set with the next update
+        # if the temporary value has ended in the meantime
+        self._schedule_return = to_float(data.get("schedule_return"))
+        temperature = to_float(data.get("temperature"))
+        previous = to_float(data.get("previous"))
+        try:
+            until = datetime.fromisoformat(data.get("until"))
+        except (TypeError, ValueError):
+            return
+        if temperature is None or previous is None or temperature != self._attr_target_temperature:
+            return
+        self._raise = {"temperature": temperature, "previous": previous, "until": until, "since": dt_util.utcnow()}
+        self.async_write_ha_state()

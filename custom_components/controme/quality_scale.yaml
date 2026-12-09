@@ -1,0 +1,109 @@
+# Self-assessment against the Home Assistant integration quality scale.
+# Custom integrations are not graded by Home Assistant; this file documents
+# where the integration stands and why a rule is exempt.
+rules:
+  # Bronze
+  action-setup: done
+  appropriate-polling: done
+  brands: done
+  common-modules: done
+  config-flow: done
+  config-flow-test-coverage: done
+  dependency-transparency:
+    status: exempt
+    comment: The integration has no requirements, it talks to Controme with aiohttp from Home Assistant.
+  docs-actions: done
+  docs-conditions:
+    status: exempt
+    comment: The integration provides no conditions.
+  docs-high-level-description: done
+  docs-installation-instructions: done
+  docs-removal-instructions: done
+  docs-triggers:
+    status: exempt
+    comment: The integration provides no triggers.
+  entity-event-setup: done
+  entity-unique-id: done
+  has-entity-name: done
+  runtime-data: done
+  test-before-configure:
+    status: done
+    comment: >-
+      The flow checks that the read API of the house answers. The credentials cannot be
+      checked: Controme only checks them when something is written, and there is no
+      write without an effect on a room. A refused write starts the reauthentication.
+  test-before-setup: done
+  unique-config-entry: done
+
+  # Silver
+  action-exceptions: done
+  config-entry-unloading: done
+  docs-configuration-parameters: done
+  docs-installation-parameters: done
+  entity-unavailable:
+    status: done
+    comment: >-
+      Room entities turn unavailable when Controme cannot be read. The three
+      transmission monitoring entities on the hub keep their last data on purpose:
+      their value is the age of the last transmission, which keeps growing during an
+      outage and is what reports the problem.
+  integration-owner: done
+  log-when-unavailable: done
+  parallel-updates: done
+  reauthentication-flow:
+    status: done
+    comment: >-
+      A write that Controme refuses with 401 or 403 starts the flow. The new credentials
+      cannot be checked in the flow either (see test-before-configure).
+  test-coverage: done
+
+  # Gold
+  devices: done
+  diagnostics: done
+  discovery:
+    status: done
+    comment: >-
+      DHCP discovery by the host name of the mini server (contains "contromeminiserver",
+      seen on one real system). Servers with another host name are found by the network
+      search of the flow or entered by hand.
+  discovery-update-info:
+    status: done
+    comment: An entry set up with an IP address follows the server to a new address.
+  docs-data-update: done
+  docs-examples: done
+  docs-known-limitations: done
+  docs-supported-devices: done
+  docs-supported-functions: done
+  docs-troubleshooting: done
+  docs-use-cases: done
+  dynamic-devices: done
+  entity-category: done
+  entity-device-class: done
+  entity-disabled-by-default:
+    status: exempt
+    comment: >-
+      All sensors are enabled on purpose: the bundled dashboard panel reads the valve,
+      output and further room sensors for its history view, which would be empty with
+      disabled sensors.
+  entity-translations: done
+  exception-translations: done
+  icon-translations: done
+  reconfiguration-flow: done
+  repair-issues:
+    status: exempt
+    comment: >-
+      The only problem a user can fix is a refused username or password, which starts
+      the reauthentication flow. Everything else recovers by itself.
+  stale-devices:
+    status: done
+    comment: >-
+      The device of a room that Controme no longer reports can be deleted on its device
+      page. It is not removed automatically, so a room missing from one answer does not
+      lose its settings in Home Assistant.
+
+  # Platinum
+  async-dependency:
+    status: exempt
+    comment: No library, the integration uses aiohttp directly.
+  inject-websession: todo
+  strict-typing: todo

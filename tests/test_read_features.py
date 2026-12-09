@@ -4,6 +4,7 @@ Run with: python tests/test_read_features.py
 """
 import asyncio
 import copy
+import hashlib
 import json
 import logging
 from datetime import timedelta, timezone
@@ -17,7 +18,7 @@ import ha_stubs  # noqa: E402
 ha_stubs.install(timezone(timedelta(hours=1)))
 
 import custom_components.controme as integration  # noqa: E402
-from custom_components.controme import binary_sensor, climate, helpers, sensor  # noqa: E402
+from custom_components.controme import binary_sensor, climate, helpers, panel, sensor  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 FIXTURE_DATA = json.loads((FIXTURES / "temps.json").read_text(encoding="utf-8"))
@@ -34,6 +35,8 @@ class FakeCoordinator:
         self.hub_device_id = "hub"
         self.refreshes = 0
         self.scenes = None
+        self.room_icons = {}
+        self.listeners = []
 
     async def async_request_refresh(self):
         self.refreshes += 1
@@ -41,11 +44,57 @@ class FakeCoordinator:
     def invalidate_scenes(self):
         pass
 
+    def async_add_listener(self, listener):
+        self.listeners.append(listener)
+        return lambda: self.listeners.remove(listener)
+
+    def push(self, data):
+        """New data from Controme, like a coordinator update."""
+        self.data = data
+        for listener in list(self.listeners):
+            listener()
+
+
+class FakeEntityRegistry:
+    """The entity registry as far as the sensor setup uses it."""
+
+    def __init__(self, entries=()):
+        self.entries = list(entries)
+        self.updates = []
+
+    def async_update_entity(self, entity_id, **changes):
+        self.updates.append((entity_id, changes))
+        for registered in self.entries:
+            if registered.entity_id == entity_id:
+                registered.__dict__.update(changes)
+
+
+def registered(entity_id, disabled_by=None, entry_id="entry1", unique_id=None):
+    item = type("Registered", (), {})()
+    item.unique_id = unique_id or entity_id
+    item.entity_id, item.domain = entity_id, entity_id.split(".")[0]
+    item.disabled_by, item.config_entry_id = disabled_by, entry_id
+    return item
+
+
+def install_entity_registry(entries=()):
+    """Make the stubbed registry module return a fake with these entries."""
+    registry = FakeEntityRegistry(entries)
+    module = sys.modules["homeassistant.helpers.entity_registry"]
+    module.async_get = lambda _hass: registry
+    module.async_entries_for_config_entry = lambda _registry, entry_id: [
+        item for item in registry.entries if item.config_entry_id == entry_id]
+    return registry
+
+
+install_entity_registry()
+
 
 def make_entry():
     return type("Entry", (), {"data": {"api_url": BASE, "haus_id": "1", "user": "u",
                                        "password": "p"}, "options": {},
-                              "entry_id": "entry1"})()
+                              "entry_id": "entry1",
+                              "async_on_unload": lambda self, unsubscribe: None})()
 
 
 class LogCapture(logging.Handler):
@@ -258,8 +307,11 @@ def test_valve_entity():
     description = entity.entity_description
     assert description.native_unit_of_measurement == "%"
     assert description.state_class == "MEASUREMENT"
-    assert description.icon == "mdi:valve"
-    assert description.entity_registry_enabled_default is False
+    # The icon comes from icons.json
+    icons = json.loads((ha_stubs.ROOT / "custom_components" / "controme" / "icons.json").read_text(encoding="utf-8"))
+    assert description.icon is None and icons["entity"]["sensor"]["valve"]["default"] == "mdi:valve"
+    assert icons["entity"]["sensor"]["output"]["default"] == "mdi:valve"
+    assert description.entity_registry_enabled_default is True
     assert sensor.ContromeSensor._unrecorded_attributes == frozenset({"outputs", "last_transmission"})
     # /outs/ failed: no "ausgang" in the new data, so the sensor is unavailable
     coordinator.data = [{"id": 5, "raeume": [{"id": 3, "name": "Badezimmer"}]}]
@@ -336,7 +388,7 @@ def test_room_sensor_entities():
     assert humidity.entity_description.translation_key == "room_sensor"
     assert humidity.entity_description.device_class == "HUMIDITY"
     assert humidity.entity_description.native_unit_of_measurement == "%"
-    assert humidity.entity_description.entity_registry_enabled_default is False
+    assert humidity.entity_description.entity_registry_enabled_default is True
     assert humidity._attr_translation_placeholders == {"sensor": "LuftFeuchte Küche"}
     assert humidity._attr_native_value == 55.2
     assert humidity.extra_state_attributes["sensor_id"] == "26_8c_51_33_02_00_00_21"
@@ -345,7 +397,7 @@ def test_room_sensor_entities():
     assert temperature.entity_id == "sensor.controme_kuche_sensor_vsensor_2"
     assert temperature.entity_description.device_class == "TEMPERATURE"
     assert temperature.entity_description.native_unit_of_measurement == "CELSIUS"
-    assert temperature.entity_description.entity_registry_enabled_default is False
+    assert temperature.entity_description.entity_registry_enabled_default is True
     assert temperature._attr_native_value == 19.5
     assert any("Sensor 9" in message for message in LOGS.messages)
     assert any("LuftFeuchte doppelt" in message for message in LOGS.messages)
@@ -437,6 +489,38 @@ class FakeDeviceRegistry:
         return type("Device", (), {"id": "hub-device"})()
 
 
+class FakeHttp:
+    def __init__(self):
+        self.registered = []
+
+    async def async_register_static_paths(self, configs):
+        self.registered.extend(configs)
+
+
+class PanelHass:
+    """What the panel registration needs from hass; entries are set by the test."""
+
+    def __init__(self, entries=()):
+        self.data = {}
+        self.http = FakeHttp()
+        self.jobs = []
+        outer = self
+
+        class ConfigEntries:
+            def async_entries(self, domain):
+                return list(entries)
+
+            async def async_unload_platforms(self, entry, platforms):
+                return outer.unload_result
+
+        self.unload_result = True
+        self.config_entries = ConfigEntries()
+
+    async def async_add_executor_job(self, func, *args):
+        self.jobs.append(func)
+        return func(*args)
+
+
 def run_setup_entry(info_response):
     """Run async_setup_entry with a fake coordinator and device registry; return the registry."""
     registry = FakeDeviceRegistry()
@@ -456,7 +540,8 @@ def run_setup_entry(info_response):
     entry = make_entry()
     entry.add_update_listener = lambda listener: None
     entry.async_on_unload = lambda func: None
-    hass = type("Hass", (), {"config_entries": ConfigEntries()})()
+    hass = PanelHass()
+    hass.config_entries = ConfigEntries()
     original = integration.ContromeDataUpdateCoordinator, getattr(device_registry_module, "async_get")
     integration.ContromeDataUpdateCoordinator = SetupCoordinator
     device_registry_module.async_get = lambda hass: registry
@@ -480,6 +565,12 @@ def test_setup_entry_with_and_without_info():
         assert registry.calls == [base], response
     registry = run_setup_entry(FakeResponse(payload={"hw": "pi4", "sw-date": "2026-02-25"}))
     assert registry.calls == [{**base, "sw_version": "2026-02-25", "hw_version": "pi4"}]
+
+
+def without_panel(attributes):
+    """Return the attributes without the room description for the panel (S7-01)."""
+    panel = {"floor_id", "floor_index", "room_id", "floor_name", "room_icon", "outputs"}
+    return {key: value for key, value in attributes.items() if key not in panel}
 
 
 # S6-06: scenes
@@ -535,23 +626,23 @@ def test_climate_scenes_attribute():
                 if entity.entity_id.startswith("climate.")}
     assert len(climates) == 11
     test_room = climates["climate.controme_testraum_ssuoauoa"]
-    assert test_room.extra_state_attributes == {"scenes": [{"id": 2, "name": "HA-Test"}]}
+    assert without_panel(test_room.extra_state_attributes) == {"scenes": [{"id": 2, "name": "HA-Test"}]}
     for entity_id, entity in climates.items():
         if entity is not test_room:
             # Scene "*" (11 rooms) is never part of a room attribute
-            assert entity.extra_state_attributes == {"scenes": []}, entity_id
-    assert climate.ContromeClimate._unrecorded_attributes == frozenset({"scenes"})
+            assert without_panel(entity.extra_state_attributes) == {"scenes": []}, entity_id
+    assert "scenes" in climate.ContromeClimate._unrecorded_attributes
     # Updated with the coordinator; temporary attributes stay as they were
     coordinator.scenes = [STAR_SCENE]
     coordinator.data[-1]["raeume"][0]["is_temporary_mode"] = False
     test_room._handle_coordinator_update()
-    assert test_room.extra_state_attributes == {"temporary_mode": False, "scenes": []}
+    assert without_panel(test_room.extra_state_attributes) == {"temporary_mode": False, "scenes": []}
 
 
 def test_climate_without_scene_list_unchanged():
     coordinator = FakeCoordinator(scene_house())
     entities = collect_entities(coordinator.data, coordinator)
-    assert all(entity.extra_state_attributes == {} for entity in entities
+    assert all(without_panel(entity.extra_state_attributes) == {} for entity in entities
                if entity.entity_id.startswith("climate."))
 
 
@@ -640,6 +731,206 @@ def test_coordinator_scene_errors_keep_list():
     assert fresh.scenes is None
 
 
+# S7-04: panel registration
+def panel_entry(entry_id, state="LOADED"):
+    return type("Entry", (), {"entry_id": entry_id, "state": state})()
+
+
+def test_panel_registration():
+    ha_stubs.PANELS.clear()
+    hass = PanelHass()
+    asyncio.run(panel.async_setup_panel(hass))
+    config = ha_stubs.PANELS["controme-dashboard"]
+    assert config["webcomponent_name"] == "controme-panel"
+    assert config["sidebar_title"] == "Controme"
+    assert config["require_admin"] is False
+    assert "embed_iframe" not in config
+    digest = hashlib.sha256(panel.FRONTEND_FILE.read_bytes()).hexdigest()[:12]
+    assert config["module_url"] == f"/controme_static/controme-panel.js?v={digest}"
+    # The hash is calculated in the executor, no blocking file access in the event loop
+    assert hass.jobs == [panel._frontend_hash]
+    [static] = hass.http.registered
+    assert static.url_path == "/controme_static" and static.path == str(panel.FRONTEND_DIR)
+    assert Path(static.path, "controme-panel.js").is_file()
+
+
+def test_panel_second_entry_unload_and_reload():
+    ha_stubs.PANELS.clear()
+    first, second = panel_entry("a"), panel_entry("b")
+    hass = PanelHass([first, second])
+    # A second entry neither registers the path again nor raises "Overwriting panel"
+    asyncio.run(panel.async_setup_panel(hass))
+    asyncio.run(panel.async_setup_panel(hass))
+    assert len(hass.http.registered) == 1 and "controme-dashboard" in ha_stubs.PANELS
+    # Unloading one of two keeps the panel, the last one removes it
+    assert asyncio.run(integration.async_unload_entry(hass, first)) is True
+    assert "controme-dashboard" in ha_stubs.PANELS
+    first.state = "NOT_LOADED"
+    assert asyncio.run(integration.async_unload_entry(hass, second)) is True
+    assert "controme-dashboard" not in ha_stubs.PANELS
+    # A reload (options) creates the panel again without a second static path
+    asyncio.run(panel.async_setup_panel(hass))
+    assert "controme-dashboard" in ha_stubs.PANELS and len(hass.http.registered) == 1
+    # A failed unload keeps the panel
+    hass.unload_result = False
+    first.state = "NOT_LOADED"
+    assert asyncio.run(integration.async_unload_entry(hass, second)) is False
+    assert "controme-dashboard" in ha_stubs.PANELS
+    # Unloading without a panel does not fail
+    hass.unload_result = True
+    ha_stubs.PANELS.clear()
+    assert asyncio.run(integration.async_unload_entry(hass, second)) is True
+
+
+def test_panel_missing_file_does_not_fail_setup():
+    ha_stubs.PANELS.clear()
+    hass = PanelHass()
+    original = panel._frontend_hash
+
+    def missing():
+        raise OSError("gone")
+
+    panel._frontend_hash = missing
+    try:
+        asyncio.run(panel.async_setup_panel(hass))
+    finally:
+        panel._frontend_hash = original
+    assert ha_stubs.PANELS == {} and hass.http.registered == []
+
+
+def test_manifest_dependencies_and_version():
+    manifest = json.loads((ha_stubs.ROOT / "custom_components" / "controme" / "manifest.json")
+                          .read_text(encoding="utf-8"))
+    assert manifest["version"] == "2.5.0"
+    # The panel needs all four, so none of them is only an after_dependency
+    assert manifest["dependencies"] == ["frontend", "http", "panel_custom", "websocket_api"]
+    assert "after_dependencies" not in manifest
+    keys = list(manifest)
+    assert keys[:2] == ["domain", "name"] and keys[2:] == sorted(keys[2:])
+
+
+# S7-02: one sensor per output
+def test_output_sensors():
+    room = {"id": 3, "name": "Bad", "ausgang": {" 6": 0, "7 ": 25, "8": "x"}, "sensoren": [
+        _sensor("Rücklauf Bad", name="6"), _sensor("LuftFeuchte Bad", name="7")]}
+    entities = by_unique_id(collect_entities([{"id": 2, "raeume": [room]}]))
+    outputs = {uid: entity for uid, entity in entities.items() if "_output_" in uid}
+    assert set(outputs) == {"1_2_3_output_6", "1_2_3_output_7", "1_2_3_output_8"}
+    # No collision with the sensors of the same names, the valve sensor stays
+    assert {"1_2_3_valve", "1_2_3_return_6", "1_2_3_sensor_7"} <= set(entities)
+    first = outputs["1_2_3_output_7"]
+    assert first.entity_id == "sensor.controme_bad_output_7"
+    assert first._attr_native_value == 25.0 and first.available
+    assert first._attr_translation_placeholders == {"output": "7"}
+    description = first.entity_description
+    assert description.translation_key == "output"
+    assert description.native_unit_of_measurement == "%"
+    assert description.state_class == "MEASUREMENT"
+    assert description.entity_registry_enabled_default is True
+    # 0 is a value, non-numeric values make the sensor unavailable
+    assert outputs["1_2_3_output_6"]._attr_native_value == 0.0 and outputs["1_2_3_output_6"].available
+    assert not outputs["1_2_3_output_8"].available
+
+
+def test_output_sensor_update_and_no_outputs():
+    room = {"id": 3, "name": "Bad", "ausgang": {" 6": 10}}
+    entity, coordinator = room_sensor_entity(room, "output_6")
+    assert entity._attr_native_value == 10.0
+    coordinator.data[0]["raeume"][0]["ausgang"] = {"6 ": 99}
+    entity._handle_coordinator_update()
+    assert entity._attr_native_value == 99.0
+    # /outs/ failed: no data in the new update
+    coordinator.data[0]["raeume"][0].pop("ausgang")
+    entity._handle_coordinator_update()
+    assert not entity.available
+    # Rooms without outputs get no sensor
+    data = [{"id": 1, "raeume": [{"id": 1, "name": "A", "ausgang": {}}, {"id": 2, "name": "B"},
+                                 {"id": 3, "name": "C", "ausgang": {"  ": 5}}]}]
+    assert not [uid for uid in entity_ids(collect_entities(data)) if "_output_" in uid]
+
+
+# S7-01: room description for the panel on the climate entities
+PANEL_ATTRIBUTES = {"floor_id", "floor_index", "room_id", "floor_name", "room_icon", "outputs"}
+
+
+def panel_climate(rooms_icons=None, ausgang=None):
+    room = {"id": 13, "name": "Testraum", "temperatur": 21.0, "solltemperatur": 21.0, "betriebsart": "Heating"}
+    if ausgang is not None:
+        room["ausgang"] = ausgang
+    floors = [{"id": 1, "etagenname": "Keller", "raeume": [{"id": 1, "name": "A"}]},
+              {"id": 50, "etagenname": "Test", "raeume": [room]}]
+    room["floor_id"], room["room_id"] = 50, 13
+    coordinator = FakeCoordinator(floors)
+    coordinator.room_icons = rooms_icons or {}
+    return climate.ContromeClimate(coordinator, make_entry(), room, {}), coordinator
+
+
+def test_panel_attributes():
+    entity, _ = panel_climate({(50, 13): "sofa", (1, 1): "bett"}, {" 6": 0, "7": 25})
+    attributes = entity.extra_state_attributes
+    assert attributes["floor_id"] == 50 and attributes["room_id"] == 13
+    assert attributes["floor_index"] == 1 and attributes["floor_name"] == "Test"
+    assert attributes["room_icon"] == "sofa"
+    assert attributes["outputs"] == {"6": 0, "7": 25}
+
+
+def test_panel_attributes_left_out_when_unknown():
+    # No /rooms/ data and no /outs/ data (or an empty result for the room)
+    for ausgang in (None, {}):
+        entity, _ = panel_climate(None, ausgang)
+        attributes = entity.extra_state_attributes
+        assert "room_icon" not in attributes and "outputs" not in attributes, ausgang
+        assert attributes["floor_name"] == "Test"
+    # Floor without a name, floor gone
+    entity, coordinator = panel_climate()
+    coordinator.data[1].pop("etagenname")
+    entity._handle_coordinator_update()
+    assert "floor_name" not in entity.extra_state_attributes
+    assert entity.extra_state_attributes["floor_index"] == 1
+    assert helpers.floor_info(None, 1) == (None, None)
+    assert helpers.floor_info([None, {"id": 2, "etagenname": ""}], 2) == (1, None)
+
+
+def test_panel_attributes_all_unrecorded():
+    assert PANEL_ATTRIBUTES <= climate.ContromeClimate._unrecorded_attributes
+    assert "scenes" in climate.ContromeClimate._unrecorded_attributes
+
+
+def rooms_payload():
+    return [{"id": 5, "raeume": [{"id": 13, "icon": "sofa"}, {"id": 14, "icon": ""}, {"id": 15}, None]},
+            None, {"id": 6, "raeume": "x"}]
+
+
+def test_coordinator_room_icons_throttled_and_errors():
+    real, module = make_real_coordinator()
+    assert real.room_icons == {}
+    update(real, FakeResponse(payload=LIVE_SCENES))
+    # /temps/, /outs/ and the scenes answered, the icon read got no list: nothing known
+    assert real.room_icons == {}
+    assert any(url.endswith("/rooms/") for url in SESSION.gets)
+    assert SESSION.get_timeouts[-1].total == 5
+    # Not read again before the interval
+    real.hass.loop.now += module.ROOM_ICONS_REFRESH_SECONDS - 1
+    update(real, FakeResponse(payload=LIVE_SCENES))
+    assert not any(url.endswith("/rooms/") for url in SESSION.gets)
+    # The scene read of this run is throttled too, so the next answers belong to /rooms/
+    real.hass.loop.now += 1
+    real._scenes_read_at = real.hass.loop.now
+    data, _reads = update(real, FakeResponse(payload=rooms_payload()))
+    assert [url for url in SESSION.gets if url.endswith("/rooms/")] == [
+        "http://controme.local/get/json/v1/1/rooms/"]
+    assert real.room_icons == {(5, 13): "sofa"}
+    assert len(data) == 11
+    # Errors keep the last icons and never fail the main update
+    for response in (TimeoutError(), ha_stubs.ClientError("x"), FakeResponse(500),
+                     FakeResponse(payload=ValueError("no JSON")), FakeResponse(payload={})):
+        real.hass.loop.now += module.ROOM_ICONS_REFRESH_SECONDS
+        real._scenes_read_at = real.hass.loop.now
+        data, _reads = update(real, response)
+        assert len(data) == 11 and real.room_icons == {(5, 13): "sofa"}, response
+    assert SESSION.posts == []
+
+
 def run(namespace):
     failures = 0
     skipped = 0
@@ -656,6 +947,59 @@ def run(namespace):
             print(f"FAIL {name}: {type(err).__name__}: {err}")
     print(f"{len(tests) - failures - skipped}/{len(tests)} tests passed, {skipped} skipped")
     return failures
+
+
+def test_all_sensors_enabled_by_default():
+    """No sensor type is created disabled any more."""
+    assert all(description.entity_registry_enabled_default is True for description in sensor.SENSOR_TYPES)
+    assert all(item.entity_description.entity_registry_enabled_default is True
+               for item in collect_entities(snapshot_data()) if hasattr(item, "entity_description"))
+
+
+def test_setup_enables_sensors_the_integration_disabled():
+    """Sensors of earlier versions get enabled; what the user or a device switched off stays off."""
+    disabler = sys.modules["homeassistant.helpers.entity_registry"].RegistryEntryDisabler
+    entries = [
+        registered("sensor.controme_bad_valve", disabler.INTEGRATION),
+        registered("sensor.controme_bad_output_6", disabler.INTEGRATION),
+        registered("sensor.controme_bad_sensor_x", disabler.USER),
+        registered("sensor.controme_bad_sensor_y", disabler.DEVICE),
+        registered("sensor.controme_bad_temperature"),
+        registered("climate.controme_bad", disabler.INTEGRATION),
+        registered("sensor.controme_other_valve", disabler.INTEGRATION, entry_id="entry2"),
+        # A room that is gone: no sensor of this setup, it stays disabled
+        registered("sensor.controme_gone_valve", disabler.INTEGRATION),
+    ]
+    present = {item.unique_id for item in entries} - {"sensor.controme_gone_valve"}
+    registry = install_entity_registry(entries)
+    try:
+        entry = make_entry()
+        assert sensor.enable_default_disabled_sensors(None, entry, present) == [
+            "sensor.controme_bad_valve", "sensor.controme_bad_output_6"]
+        assert registry.updates == [
+            ("sensor.controme_bad_valve", {"disabled_by": None}),
+            ("sensor.controme_bad_output_6", {"disabled_by": None}),
+        ]
+        assert entries[-1].disabled_by is disabler.INTEGRATION
+        # A second start finds nothing to do
+        assert sensor.enable_default_disabled_sensors(None, entry, present) == []
+        assert len(registry.updates) == 2
+        # The setup of the platform enables its own sensors, by unique id, before it adds them
+        created = [item for item in collect_entities(snapshot_data()) if isinstance(item, sensor.ContromeSensor)]
+        valve = next(item for item in created if item._attr_unique_id.endswith("_valve"))
+        registry.entries.append(registered(valve.entity_id, disabler.INTEGRATION, unique_id=valve._attr_unique_id))
+        order = []
+        registry.async_update_entity = lambda entity_id, **changes: order.append(("enable", entity_id))
+        entry.runtime_data = FakeCoordinator(snapshot_data())
+        asyncio.run(sensor.async_setup_entry(None, entry, lambda items: order.append(("add", len(items)))))
+        assert order[0] == ("enable", valve.entity_id) and order[1][0] == "add" and len(order) == 2, order
+        # Without data nothing is enabled and nothing is added
+        order.clear()
+        entry.runtime_data = FakeCoordinator(None)
+        asyncio.run(sensor.async_setup_entry(None, entry, lambda items: order.append(("add", len(items)))))
+        assert order == []
+    finally:
+        install_entity_registry()
 
 
 if __name__ == "__main__":

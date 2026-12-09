@@ -1,0 +1,35 @@
+{
+  "entity": {
+    "sensor": {
+      "valve": {
+        "default": "mdi:valve"
+      },
+      "output": {
+        "default": "mdi:valve"
+      },
+      "last_transmission": {
+        "default": "mdi:clock-check-outline"
+      },
+      "stale_sensors": {
+        "default": "mdi:timer-alert-outline"
+      },
+      "scenes": {
+        "default": "mdi:format-list-bulleted"
+      },
+      "operation_mode": {
+        "default": "mdi:thermostat"
+      }
+    }
+  },
+  "services": {
+    "set_temporary_temperature": {
+      "service": "mdi:thermometer-plus"
+    },
+    "reset_temporary_temperature": {
+      "service": "mdi:thermometer-minus"
+    },
+    "activate_scene": {
+      "service": "mdi:home-thermometer"
+    }
+  }
+}

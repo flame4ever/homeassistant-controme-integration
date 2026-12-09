@@ -1,0 +1,188 @@
+"""Options flow: the stale sensor threshold and the rooms the panel may change."""
+import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.data_entry_flow import FlowResultType, InvalidData
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.controme.const import DOMAIN
+
+from .conftest import ENTRY_DATA, ROOM_10, ROOM_11
+
+THRESHOLD = "stale_threshold"
+ROOMS = "panel_write_entities"
+
+
+def _defaults(result) -> dict:
+    """The default values of a form, the rooms sorted."""
+    defaults = {str(key): key.default() for key in result["data_schema"].schema}
+    return {**defaults, ROOMS: sorted(defaults[ROOMS])}
+
+
+async def _configure(hass, flow_id: str, user_input: dict):
+    """Send the form; the update listener reloads the entry afterwards."""
+    result = await hass.config_entries.options.async_configure(flow_id, user_input)
+    await hass.async_block_till_done()
+    return result
+
+
+def _offered(result) -> list[str]:
+    """The rooms the entity selector offers."""
+    selector = next(value for key, value in result["data_schema"].schema.items() if key == ROOMS)
+    return selector.config["include_entities"]
+
+
+def _climates(hass) -> list[str]:
+    return sorted(hass.states.async_entity_ids("climate"))
+
+
+def _registry_id(hass, entity_id: str) -> str:
+    return er.async_get(hass).async_get(entity_id).id
+
+
+async def _submit(hass, entry, user_input: dict):
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "init"
+    result = await _configure(hass, result["flow_id"], user_input)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    return result
+
+
+async def test_form_defaults(hass, loaded_entry):
+    result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "init"
+    # Without the option every room is offered and chosen
+    assert _defaults(result) == {THRESHOLD: 15, ROOMS: _climates(hass)}
+    assert sorted(_offered(result)) == _climates(hass)
+    assert len(_climates(hass)) == 11
+
+    result = await _configure(
+        hass, result["flow_id"], {THRESHOLD: 15, ROOMS: _climates(hass)}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_every_room_chosen_stores_no_list(hass, loaded_entry):
+    """Without a stored list rooms that Controme reports later are allowed too."""
+    coordinator = loaded_entry.runtime_data
+    result = await _submit(hass, loaded_entry, {THRESHOLD: 30.0, ROOMS: _climates(hass)})
+    assert result["data"] == {THRESHOLD: 30}
+    assert loaded_entry.options == {THRESHOLD: 30}
+    assert isinstance(loaded_entry.options[THRESHOLD], int)
+    # The update listener loaded the entry again, the new threshold is used
+    assert loaded_entry.state is ConfigEntryState.LOADED
+    assert loaded_entry.runtime_data is not coordinator
+    problem = hass.states.get("binary_sensor.controme_transmission_problem")
+    assert problem.attributes["threshold_minutes"] == 30
+
+
+async def test_some_rooms_chosen_are_stored_by_registry_id(hass, loaded_entry):
+    result = await _submit(hass, loaded_entry, {THRESHOLD: 15, ROOMS: [ROOM_11, ROOM_10]})
+    chosen = [_registry_id(hass, ROOM_10), _registry_id(hass, ROOM_11)]
+    assert sorted(result["data"][ROOMS]) == sorted(chosen)
+    assert result["data"][THRESHOLD] == 15
+
+    # The form shows the stored choice again, all rooms stay on offer
+    result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
+    assert _defaults(result)[ROOMS] == [ROOM_10, ROOM_11]
+    assert sorted(_offered(result)) == _climates(hass)
+    result = await _configure(
+        hass, result["flow_id"], {THRESHOLD: 15, ROOMS: [ROOM_10]}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][ROOMS] == [_registry_id(hass, ROOM_10)]
+
+
+async def test_no_room_chosen_locks_every_room(hass, loaded_entry):
+    result = await _submit(hass, loaded_entry, {THRESHOLD: 15, ROOMS: []})
+    assert result["data"] == {THRESHOLD: 15, ROOMS: []}
+
+    result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
+    assert _defaults(result)[ROOMS] == []
+    # The field can also be left out
+    result = await _configure(hass, result["flow_id"], {THRESHOLD: 15})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {THRESHOLD: 15, ROOMS: []}
+
+
+async def test_rooms_of_other_integrations_cannot_be_chosen(hass, loaded_entry):
+    foreign = er.async_get(hass).async_get_or_create("climate", "other", "x1")
+    hass.states.async_set(foreign.entity_id, "heat")
+    result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
+    assert foreign.entity_id not in _offered(result)
+    with pytest.raises(InvalidData) as invalid:
+        await hass.config_entries.options.async_configure(
+            result["flow_id"], {THRESHOLD: 15, ROOMS: [ROOM_10, foreign.entity_id]}
+        )
+    assert "climate.other_x1" not in str(invalid.value.schema_errors).split("must be one of")[1]
+
+    result = await _configure(
+        hass, result["flow_id"], {THRESHOLD: 15, ROOMS: [ROOM_10]}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][ROOMS] == [_registry_id(hass, ROOM_10)]
+
+
+async def test_choice_of_an_earlier_version_by_entity_id(hass, entry, controme):
+    """Earlier versions stored entity IDs; unknown IDs do not block the form."""
+    hass.config_entries.async_update_entry(
+        entry, options={THRESHOLD: 2, ROOMS: [ROOM_10, "climate.gone", "sensor.other"]}
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    # A stored threshold below the minimum is shown raised to the minimum
+    assert _defaults(result) == {THRESHOLD: 5, ROOMS: [ROOM_10]}
+    result = await _configure(
+        hass, result["flow_id"], {THRESHOLD: 5, ROOMS: [ROOM_10]}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {THRESHOLD: 5, ROOMS: [_registry_id(hass, ROOM_10)]}
+
+
+async def test_disabled_room_is_not_released_unseen(hass, loaded_entry):
+    """A disabled room cannot be chosen, so choosing all others still stores a list."""
+    er.async_get(hass).async_update_entity(ROOM_11, disabled_by=er.RegistryEntryDisabler.USER)
+    await hass.async_block_till_done()
+
+    result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
+    offered = _offered(result)
+    assert ROOM_11 not in offered
+    assert len(offered) == 10
+    result = await _configure(
+        hass, result["flow_id"], {THRESHOLD: 15, ROOMS: offered}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert len(result["data"][ROOMS]) == 10
+    assert _registry_id(hass, ROOM_11) not in result["data"][ROOMS]
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [({}, {THRESHOLD: 60}), ({ROOMS: ["abc"]}, {THRESHOLD: 60, ROOMS: ["abc"]}), ({ROOMS: []}, {THRESHOLD: 60, ROOMS: []})],
+    ids=["no-choice", "stored-choice", "everything-locked"],
+)
+async def test_without_rooms_the_stored_choice_stays(hass, options, expected):
+    """An entry that never loaded has no rooms to choose from."""
+    entry = MockConfigEntry(domain=DOMAIN, data=dict(ENTRY_DATA), options=options)
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert _offered(result) == []
+    result = await _configure(hass, result["flow_id"], {THRESHOLD: 60})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == expected
+
+
+@pytest.mark.parametrize("threshold", [4, 1441])
+async def test_threshold_limits(hass, loaded_entry, threshold):
+    result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
+    with pytest.raises(InvalidData) as invalid:
+        await hass.config_entries.options.async_configure(result["flow_id"], {THRESHOLD: threshold})
+    assert THRESHOLD in invalid.value.schema_errors
+
+    result = await _configure(hass, result["flow_id"], {THRESHOLD: 1440})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {THRESHOLD: 1440}
