@@ -893,4 +893,5 @@ test("fold all: both buttons in Ãœbersicht and Details, cards only fold in the Ã
   assert.ok(source.includes('case "fold-all":'));
   const fold = source.slice(source.indexOf("  _foldAll(open) {"), source.indexOf("  _foldBar(floors) {"));
   assert.ok(fold.includes("if (this._view === VIEW_ROOMS)") && !fold.includes("callWS"), "folding sends nothing");
+  assert.ok(fold.indexOf("this._render()") < fold.indexOf(".focus()"), "the focus moves to the other button after the render");
 });

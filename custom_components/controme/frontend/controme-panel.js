@@ -152,7 +152,6 @@ export function steppedValue(current, delta, min, max) {
   return next > high ? Math.max(current, high) : next;
 }
 
-// A press without this much movement is a click and changes nothing
 /** Whether every floor (and card, where cards fold) is open, or every one closed. */
 export function foldState(floors, closedFloors, isExpanded, withCards) {
   const rooms = floors.flatMap((floor) => floor.rooms);
@@ -162,6 +161,7 @@ export function foldState(floors, closedFloors, isExpanded, withCards) {
   };
 }
 
+// A press without this much movement is a click and changes nothing
 export const DRAG_THRESHOLD_PX = 3;
 
 /** The slider value while dragging: where the handle started plus the pointer movement. */
@@ -1082,7 +1082,7 @@ const ROOMS_CSS = `
 .floor-title[aria-expanded="false"] svg { transform: rotate(-90deg); }
 .floor-action { width: 32px; height: 32px; padding: 7px; color: var(--text-2); border-radius: 50%; }
 .floor-action:hover { background: var(--toggle-bg); }
-.fold-bar { display: flex; justify-content: flex-end; gap: 4px; margin-bottom: 4px; }
+.fold-bar { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-bottom: 8px; }
 .fold-button {
   display: inline-flex;
   align-items: center;
@@ -1092,6 +1092,7 @@ const ROOMS_CSS = `
   border-radius: 16px;
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
   color: var(--text-2);
 }
 .fold-button svg { width: 18px; height: 18px; }
@@ -2155,6 +2156,8 @@ export class ContromePanel extends Base {
       for (const floor of floors) for (const room of floor.rooms) this._expanded.set(room.key, open);
     }
     this._render();
+    // The button just used is disabled now, so the focus moves to the other one
+    this.shadowRoot?.querySelector(`[data-action="fold-all"][data-open="${open ? "0" : "1"}"]`)?.focus();
   }
 
   _foldBar(floors) {
