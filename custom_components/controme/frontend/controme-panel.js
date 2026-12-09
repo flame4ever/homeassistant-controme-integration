@@ -433,6 +433,15 @@ export function pushOutcome(failed, describe) {
   };
 }
 
+/** The name of an entity of a room without the room in front, whichever of its names Home Assistant used. */
+export function withoutRoomPrefix(friendly, room) {
+  const text = String(friendly ?? "");
+  for (const prefix of [room.haName, room.name]) {
+    if (prefix && text.startsWith(`${prefix} `)) return text.slice(prefix.length + 1);
+  }
+  return text;
+}
+
 /** The next switching point reported by the integration, null without an active schedule. */
 export function scheduleNext(room) {
   if (!room.scheduleEnabled || typeof room.scheduleNext !== "string" || !isNumber(room.scheduleNextTemperature)) return null;
@@ -485,7 +494,10 @@ export function collectRooms(hass) {
     rooms.set(entry.device_id ?? entry.entity_id, {
       key: entry.entity_id,
       climateId: entry.entity_id,
-      name: device?.name_by_user ?? device?.name ?? attributes.friendly_name ?? entry.entity_id,
+      // The name Controme reports (the integration gives it to the device), not a rename in Home Assistant
+      name: device?.name ?? attributes.friendly_name ?? entry.entity_id,
+      // What Home Assistant puts in front of the names of the room's entities
+      haName: device?.name_by_user ?? device?.name ?? null,
       attributes,
       available: Boolean(stateObj) && !UNUSABLE.has(stateObj.state),
       current: toNumber(attributes.current_temperature),
@@ -2788,8 +2800,7 @@ export class ContromePanel extends Base {
       .map((entityId) => {
         const value = stateNumber(this._hass, entityId);
         if (value === null) return "";
-        const friendly = this._hass.states[entityId]?.attributes?.friendly_name ?? "";
-        const name = friendly.startsWith(`${room.name} `) ? friendly.slice(room.name.length + 1) : friendly;
+        const name = withoutRoomPrefix(this._hass.states[entityId]?.attributes?.friendly_name, room);
         return `<li>${escapeHtml(name || this._texts().returnFlow)} <b>${value.toFixed(2)}°</b></li>`;
       })
       .join("");

@@ -51,6 +51,7 @@ import {
   scheduleNext,
   scheduleProblem,
   zonedParts,
+  withoutRoomPrefix,
   stateNumber,
   statisticsToSlots,
   toNumber,
@@ -390,7 +391,14 @@ test("rooms come from the registry, also after a rename", () => {
   };
   const [room, ...rest] = collectRooms(hass);
   assert.equal(rest.length, 0);
-  assert.equal(room.name, "Mein Bad");
+  assert.equal(room.name, "Bad", "the name from Controme, not a rename in Home Assistant");
+  assert.equal(room.haName, "Mein Bad");
+  // Entity names carry the renamed room in front, the panel still cuts it off
+  assert.equal(withoutRoomPrefix("Mein Bad Rücklauf 1", room), "Rücklauf 1");
+  assert.equal(withoutRoomPrefix("Bad Rücklauf 1", room), "Rücklauf 1");
+  assert.equal(withoutRoomPrefix("Badewanne", room), "Badewanne", "only a whole name in front");
+  assert.equal(withoutRoomPrefix(undefined, room), "");
+  assert.equal(withoutRoomPrefix("Bad Rücklauf", { name: "Bad", haName: null }), "Rücklauf");
   assert.equal(room.climateId, "climate.any_name");
   assert.equal(room.sensors.current, "sensor.a");
   assert.deepEqual(room.returns, ["sensor.b", "sensor.b_2"]);
