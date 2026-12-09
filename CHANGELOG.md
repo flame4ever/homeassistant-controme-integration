@@ -6,7 +6,7 @@
 - **Expand or collapse all** (panel): Übersicht and Details get the buttons "Alle aufklappen" and "Alle einklappen". They open or close every floor at once, in the Übersicht also every room card. The buttons per floor and per card stay.
 
 ### Notes
-- The demo in the README shows a mouse pointer and the new buttons. It exists in a light and a dark version (`docs/panel-demo.gif`, `docs/panel-demo-dark.gif`); the README shows the one that fits the color scheme of the browser.
+- The demo in the README shows a mouse pointer and the new buttons. It exists in a light and a dark version (`docs/panel-demo.gif`, `docs/panel-demo-dark.gif`); the README shows the one that fits the color scheme of the reader.
 
 ## 2.5.1 (2026-12-09)
 
