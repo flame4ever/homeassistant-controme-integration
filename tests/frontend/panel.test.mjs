@@ -17,6 +17,10 @@ import {
   DEFAULT_PERIOD,
   periodAxisStep,
   periodSlots,
+  periodSlotMs,
+  coolingFrames,
+  historyWindow,
+  HOUR_MS,
   validPeriod,
   SLOTS,
   SLOT_MS,
@@ -767,19 +771,45 @@ test("schedule: importing only changes the editor, pushing goes through the save
 });
 
 test("history: the period comes from a fixed list, its slots and axis follow it", () => {
-  assert.deepEqual(PERIOD_HOURS, [3, 6, 12, 24, 48, 72]);
+  assert.deepEqual(PERIOD_HOURS, [3, 6, 12, 24, 48, 72, 120, 168, 240]);
   assert.equal(validPeriod("48"), 48, "the stored value is a string");
   for (const broken of [null, undefined, "", "5", 0, -24, 1000, "abc"]) assert.equal(validPeriod(broken), DEFAULT_PERIOD);
   assert.equal(periodSlots(24), SLOTS, "the default is the former fixed window");
   assert.equal(periodSlots(3), 36);
   assert.equal(periodSlots(72), 864);
   assert.equal(periodSlots("nonsense"), SLOTS);
-  assert.deepEqual(PERIOD_HOURS.map(periodAxisStep), [1, 1, 3, 6, 12, 12]);
+  assert.deepEqual(PERIOD_HOURS.map(periodAxisStep), [1, 1, 3, 6, 12, 12, 24, 24, 24]);
+  // Up to 3 days in 5 minute steps, the long periods in hours: 10 days are 240 steps, not 2880
+  assert.deepEqual(PERIOD_HOURS.map(periodSlotMs), [SLOT_MS, SLOT_MS, SLOT_MS, SLOT_MS, SLOT_MS, SLOT_MS, HOUR_MS, HOUR_MS, HOUR_MS]);
+  assert.deepEqual(PERIOD_HOURS.map(periodSlots), [36, 72, 144, 288, 576, 864, 120, 168, 240]);
+  assert.deepEqual([24, 72, 120, 240].map(coolingFrames), [6, 6, 1, 1], "30 minutes back, at least one step");
+  const hourly = statisticsToSlots([{ start: 1000 + 2 * HOUR_MS, mean: 20 }, { start: 1000 + 240 * HOUR_MS, mean: 9 }], 1000, 241, HOUR_MS);
+  assert.equal(hourly[2], 20);
+  assert.equal(hourly[240], null, "the last frame stays the live state");
+  // Hourly rows start on full hours, so the window of a long period ends on the last full hour
+  for (const minute of [1, 59]) {
+    const now = 500000 * HOUR_MS + minute * 60000;
+    const long = historyWindow(now, 240);
+    assert.equal(long.windowEnd, 500000 * HOUR_MS);
+    assert.equal(long.windowStart, long.windowEnd - 240 * HOUR_MS);
+    const rows = [{ start: long.windowStart, mean: 1 }, { start: long.windowEnd - HOUR_MS, mean: 2 }];
+    const slots = statisticsToSlots(rows, long.windowStart, 241, long.slotMs);
+    assert.equal(slots[0], 1, "the first hour is the first step");
+    assert.equal(slots[239], 2, "the last finished hour is the step before the live state");
+    const short = historyWindow(now, 24);
+    assert.deepEqual([short.windowEnd, short.windowStart, short.slotMs], [now, now - 24 * HOUR_MS, SLOT_MS]);
+  }
+  const panelSource = readFileSync(SOURCE_URL, "utf8");
+  const loadSource = panelSource.slice(panelSource.indexOf("async _loadHistory(rooms)"), panelSource.indexOf("  _renderTimelapse(floors) {"));
+  assert.match(loadSource, /period: slotMs === HOUR_MS \? "hour" : "5minute"/);
+  assert.match(loadSource, /slots \+ 1, slotMs\)/);
+  assert.match(panelSource, /frame >= slots \? history\.loadedAt/, "the live frame shows now");
   // Every period gets some labels, never a crowded axis
   const start = new Date(2026, 11, 8, 10, 20).getTime();
   for (const hours of PERIOD_HOURS) {
-    const ticks = axisTicks(start, () => "D", (date) => String(date.getHours()), periodSlots(hours), periodAxisStep(hours));
-    assert.ok(ticks.length >= 2 && ticks.length <= 6, `${hours} h: ${ticks.length} labels`);
+    const ticks = axisTicks(start, () => "D", (date) => String(date.getHours()), periodSlots(hours), periodAxisStep(hours), periodSlotMs(hours));
+    assert.ok(ticks.length >= 2 && ticks.length <= (hours > 72 ? 10 : 6), `${hours} h: ${ticks.length} labels`);
+    if (hours > 72) assert.ok(ticks.every((tick) => tick.label === "D"), "days get a label at every midnight");
   }
   const source = readFileSync(SOURCE_URL, "utf8");
   const set = source.slice(source.indexOf("  _setPeriod(hours) {"), source.indexOf("  _onInput(event) {"));

@@ -34,14 +34,18 @@ export const PENDING_TIMEOUT_MS = 30000;
 export const SLOT_MS = 5 * 60 * 1000;
 export const SLOTS = 288;
 export const FRAMES = SLOTS + 1;
-// The history view can show these many hours instead; a longer period keeps the 5 minute steps
-export const PERIOD_HOURS = [3, 6, 12, 24, 48, 72];
+// The history view can show these many hours instead. Up to 3 days it uses the 5 minute statistics,
+// above that the hourly ones: Home Assistant keeps the short ones only about 10 days, and 10 days
+// of them would be some hundred thousand rows
+export const PERIOD_HOURS = [3, 6, 12, 24, 48, 72, 120, 168, 240];
+export const HOUR_MS = 60 * 60 * 1000;
+const SHORT_STATISTICS_HOURS = 72;
 export const DEFAULT_PERIOD = 24;
 // Review of one room: 48 hours of the same statistics
 export const REVIEW_SLOTS = 576;
 // A room without an open valve counts as cooling down if it lost this much in 30 minutes
 export const COOLING_KELVIN = 0.1;
-const COOLING_FRAMES = 6;
+const COOLING_MS = 30 * 60 * 1000;
 const PLAY_DURATION_MS = 30000;
 const HISTORY_MAX_AGE_MS = 5 * 60 * 1000;
 
@@ -242,11 +246,11 @@ export function writeReducer(state, event, context) {
 }
 
 /** Put statistic rows { start, mean } into the slots of the window, gaps stay null. */
-export function statisticsToSlots(rows, windowStart, length = FRAMES) {
+export function statisticsToSlots(rows, windowStart, length = FRAMES, slotMs = SLOT_MS) {
   const slots = new Array(length).fill(null);
   for (const row of Array.isArray(rows) ? rows : []) {
     const start = typeof row.start === "string" ? Date.parse(row.start) : row.start;
-    const index = Math.floor((start - windowStart) / SLOT_MS);
+    const index = Math.floor((start - windowStart) / slotMs);
     if (index >= 0 && index < length - 1 && isNumber(row.mean)) slots[index] = row.mean;
   }
   return slots;
@@ -258,9 +262,29 @@ export function validPeriod(hours) {
   return PERIOD_HOURS.includes(value) ? value : DEFAULT_PERIOD;
 }
 
-/** The 5 minute slots of a period. */
+/** How long one step of a period is: 5 minutes, or an hour for the long periods. */
+export function periodSlotMs(hours) {
+  return validPeriod(hours) > SHORT_STATISTICS_HOURS ? HOUR_MS : SLOT_MS;
+}
+
+/** The steps of a period. */
 export function periodSlots(hours) {
-  return (validPeriod(hours) * 3600000) / SLOT_MS;
+  return (validPeriod(hours) * HOUR_MS) / periodSlotMs(hours);
+}
+
+/**
+ * The window of a period that ends at `now`. The hourly statistics start on full hours, so the
+ * window of a long period ends on the last full hour: every step is then exactly one of their rows.
+ */
+export function historyWindow(now, hours) {
+  const slotMs = periodSlotMs(hours);
+  const windowEnd = slotMs === HOUR_MS ? Math.floor(now / HOUR_MS) * HOUR_MS : now;
+  return { slotMs, windowEnd, windowStart: windowEnd - periodSlots(hours) * slotMs };
+}
+
+/** How many steps back a room is compared with to see it cool down: 30 minutes, at least one step. */
+export function coolingFrames(hours) {
+  return Math.max(1, Math.round(COOLING_MS / periodSlotMs(hours)));
 }
 
 /** Every how many hours the axis of a period gets a label, so about four to six fit. */
@@ -268,7 +292,9 @@ export function periodAxisStep(hours) {
   const period = validPeriod(hours);
   if (period <= 6) return 1;
   if (period <= 12) return 3;
-  return period <= 24 ? 6 : 12;
+  if (period <= 24) return 6;
+  // Days: a label at every midnight
+  return period <= 72 ? 12 : 24;
 }
 
 /** The mean of the given values per frame, null where none of them has a value. */
@@ -327,17 +353,17 @@ export function chartRange(seriesList) {
 }
 
 /** Axis labels of the window in local time, a new day shows its weekday. */
-export function axisTicks(windowStart, formatDay, formatHour, slots = SLOTS, everyHours = 6) {
+export function axisTicks(windowStart, formatDay, formatHour, slots = SLOTS, everyHours = 6, slotMs = SLOT_MS) {
   const ticks = [];
   const first = new Date(windowStart);
   first.setMinutes(0, 0, 0);
-  const hours = Math.ceil((slots * SLOT_MS) / 3600000) + 1;
+  const hours = Math.ceil((slots * slotMs) / 3600000) + 1;
   for (let hour = 0; hour <= hours; hour += 1) {
     const time = new Date(first.getTime() + hour * 3600000);
-    if (time.getTime() <= windowStart || time.getTime() >= windowStart + slots * SLOT_MS) continue;
+    if (time.getTime() <= windowStart || time.getTime() >= windowStart + slots * slotMs) continue;
     if (time.getHours() % everyHours !== 0) continue;
     ticks.push({
-      percent: ((time.getTime() - windowStart) / (slots * SLOT_MS)) * 100,
+      percent: ((time.getTime() - windowStart) / (slots * slotMs)) * 100,
       label: time.getHours() === 0 ? formatDay(time) : formatHour(time),
     });
   }
@@ -587,7 +613,8 @@ const TEXTS = {
     floorFallback: "Räume",
     timelapseSubtitle: (count) => `Was im Haus passiert ist, zum Abspielen · ${count} Räume`,
     period: "Zeitraum",
-    periods: { 3: "3 Stunden", 6: "6 Stunden", 12: "12 Stunden", 24: "24 Stunden", 48: "2 Tage", 72: "3 Tage" },
+    periods: { 3: "3 Stunden", 6: "6 Stunden", 12: "12 Stunden", 24: "24 Stunden", 48: "2 Tage", 72: "3 Tage", 120: "5 Tage", 168: "7 Tage", 240: "10 Tage" },
+    periodHourly: "Ab 5 Tagen in Stundenschritten.",
     legendActual: "Ist-Temperatur",
     legendTarget: "Soll",
     legendValvesOutput: "Ventilöffnung je Heizkreis",
@@ -700,7 +727,8 @@ const TEXTS = {
     floorFallback: "Rooms",
     timelapseSubtitle: (count) => `What happened in the house, to play back · ${count} rooms`,
     period: "Period",
-    periods: { 3: "3 hours", 6: "6 hours", 12: "12 hours", 24: "24 hours", 48: "2 days", 72: "3 days" },
+    periods: { 3: "3 hours", 6: "6 hours", 12: "12 hours", 24: "24 hours", 48: "2 days", 72: "3 days", 120: "5 days", 168: "7 days", 240: "10 days" },
+    periodHourly: "From 5 days on in steps of an hour.",
     legendActual: "Current temperature",
     legendTarget: "Target",
     legendValvesOutput: "Valve opening per circuit",
@@ -2967,15 +2995,15 @@ export class ContromePanel extends Base {
   /** Load the history once per visit; it stays in memory while the view is open. */
   async _loadHistory(rooms) {
     const token = (this._historyToken += 1);
-    const windowEnd = Date.now();
+    const now = Date.now();
     const slots = this._slots();
-    const windowStart = windowEnd - slots * SLOT_MS;
+    const { slotMs, windowStart, windowEnd } = historyWindow(now, this._period);
     const sources = this._historySources(rooms);
     const ids = new Set();
     for (const source of sources.values()) {
       for (const id of [source.current, source.target, ...source.valves]) if (id) ids.add(id);
     }
-    this._history = { state: "loading", loadedAt: windowEnd, windowStart, windowEnd, sources, series: new Map() };
+    this._history = { state: "loading", loadedAt: now, windowStart, windowEnd, slotMs, sources, series: new Map() };
     this._frameIndex = this._slots();
     let state = "ready";
     const series = new Map();
@@ -2984,13 +3012,13 @@ export class ContromePanel extends Base {
         ? await this._hass.callWS({
             type: "recorder/statistics_during_period",
             start_time: new Date(windowStart).toISOString(),
-            end_time: new Date(windowEnd).toISOString(),
+            end_time: new Date(now).toISOString(),
             statistic_ids: [...ids],
-            period: "5minute",
+            period: slotMs === HOUR_MS ? "hour" : "5minute",
             types: ["mean"],
           })
         : {};
-      for (const id of ids) series.set(id, statisticsToSlots(answer?.[id], windowStart, slots + 1));
+      for (const id of ids) series.set(id, statisticsToSlots(answer?.[id], windowStart, slots + 1, slotMs));
     } catch (_err) {
       state = "error";
     }
@@ -3073,7 +3101,8 @@ export class ContromePanel extends Base {
     const frame = this._frameIndex;
     const slots = this._slots();
     const percent = (frame / slots) * 100;
-    const time = history.windowStart + frame * SLOT_MS;
+    // The last frame is the live state, also when the window ends on the last full hour
+    const time = frame >= slots ? history.loadedAt : history.windowStart + frame * history.slotMs;
     const roomMeans = [...history.sources.values()]
       .filter((source) => source.valves.length)
       .map((source) => meanPerFrame(source.valves.map((id) => this._valveSeries(id)), slots + 1));
@@ -3088,12 +3117,14 @@ export class ContromePanel extends Base {
       (date) => new Intl.DateTimeFormat(language, { weekday: "short" }).format(date).replace(".", ""),
       (date) => `${pad(date.getHours())}:00`,
       slots,
-      periodAxisStep(this._period)
+      periodAxisStep(this._period),
+      history.slotMs
     );
     const messages = [];
     if (history.state === "error") messages.push(texts.historyMissing);
     else if (history.state === "loading") messages.push(texts.historyLoading);
     else if (!hasValveData && anyOutputs) messages.push(texts.valvesHint);
+    if (history.slotMs === HOUR_MS) messages.push(texts.periodHourly);
     const legendValves = hasValveData
       ? `<span><i class="legend-valve"></i>${escapeHtml(kinds.every((kind) => kind === "output") ? texts.legendValvesOutput : texts.legendValvesRoom)}</span>
         <span><i class="legend-heating"></i>${escapeHtml(texts.legendHeating)}</span>
@@ -3169,10 +3200,11 @@ export class ContromePanel extends Base {
         return `<div class="tl-valve" title="${formatComma(value, 0, language)} %"><div class="tl-valve-fill" style="height:${height.toFixed(1)}%"></div></div>`;
       })
       .join("");
+    const cooling = coolingFrames(this._period);
     const activity = roomActivity(
       (source?.valves ?? []).map((id) => this._valueAt(id, frame)),
       current,
-      frame >= COOLING_FRAMES ? this._valueAt(source?.current, frame - COOLING_FRAMES) : null
+      frame >= cooling ? this._valueAt(source?.current, frame - cooling) : null
     );
     return `<article class="tl-card${activity ? ` is-${activity}` : ""}">
       <div class="tl-card-main">
@@ -3200,7 +3232,9 @@ export class ContromePanel extends Base {
   _onKeyDown(event) {
     if (!(event.target instanceof Element)) return;
     if (event.target.closest('[data-role="scrub"]')) {
-      const steps = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 12, PageDown: -12 };
+      // A page is a 24th of the period: an hour of a day, ten hours of ten days
+      const page = Math.max(1, Math.round(this._slots() / 24));
+      const steps = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: page, PageDown: -page };
       if (event.key in steps) {
         event.preventDefault();
         this._stopPlayback();
