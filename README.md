@@ -8,9 +8,12 @@
 
 Home Assistant integration for Controme heating systems. [Controme](https://www.controme.com) Smart-Heat-OS is a single-room control for underfloor heating and radiators: a mini server in your network reads the room sensors and drives the valves of the heating circuits. This integration reads that server over its local HTTP API and lets you control and monitor every room in Home Assistant, without any cloud.
 
-![Dashboard panel: overview, temporary raise, weekly schedule, details and history](https://raw.githubusercontent.com/flame4ever/homeassistant-controme-integration/main/docs/panel-demo.gif)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/flame4ever/homeassistant-controme-integration/main/docs/panel-demo-dark.gif">
+  <img src="https://raw.githubusercontent.com/flame4ever/homeassistant-controme-integration/main/docs/panel-demo.gif" alt="Dashboard panel: overview, expand and collapse all, temporary raise, weekly schedule, details and history">
+</picture>
 
-The animation shows the bundled dashboard panel with made-up rooms and values.
+The animation shows the bundled dashboard panel with made-up rooms and values. It comes in a light and a dark version; which one you see follows the color scheme of your browser.
 
 ## Use cases
 
@@ -136,7 +139,8 @@ If the Controme system reports its software date, branch and hardware via `/info
 The integration adds a panel "Controme" to the Home Assistant sidebar (`/controme-dashboard`) for all users. It works without any configuration; all rooms are released for changes from the panel unless you restrict this (see below). The panel makes no requests outside Home Assistant, the Controme logo in its header is a file of the integration itself, and it takes its colors and font from your Home Assistant theme, so it follows light and dark mode and your own theme. The design and the names of the views are the integration's own. The house icon in the header leads back to your default dashboard and the cog (admins only) to the options of the integration; on narrow screens, and when the Home Assistant sidebar is set to always hidden, the menu button at the top left opens the Home Assistant sidebar.
 
 - **Room names:** the panel shows the names Controme reports (the integration gives them to the room devices, refreshed when the integration is loaded: Home Assistant start or reload). Renaming a device in Home Assistant does not change the name in the panel.
-- **Übersicht:** one card per room with the current temperature, the target below the name, and, opened, the boost slider and the schedule.
+- **Übersicht:** one card per room with the current temperature, the target below the name, and, opened, the boost slider and the schedule. Cards and floors can be collapsed one by one; "Alle aufklappen" and "Alle einklappen" at the top open or close every floor and every card at once.
+- **Folding in Details:** there the two buttons open or close every floor; the cards themselves do not fold.
 - **Details:** a temperature bar from 15 to 30 °C with current temperature (gray), target (dark mark, light in dark mode) and effective target (mark in the accent color: target minus total offset), one valve bar per output (raw value in the tooltip) and the numbers with 2 decimals. Return temperatures are listed separately, because Controme does not assign them to an output.
 - **Verlauf:** the last 24 hours as a playable view of all rooms; the slider "Zeitraum" changes this to 3, 6 or 12 hours or to 2, 3, 5, 7 or 10 days (stored per browser, loaded again when the slider is released, with the keyboard after every step; from 5 days on in steps of an hour instead of 5 minutes, taken from the hourly statistics of Home Assistant), with the mean valve opening of the house over time. The last point comes from the live states. A card turns orange while a valve is open and is tinted in the accent color while all valves are closed and the room lost at least 0.1 K in 30 minutes (in one hour for the periods from 5 days on). Rooms without valve data stay neutral.
 - **Rückblick:** the room name in Details and in the Verlauf opens the last 48 hours of this room: current temperature, target and valve opening. Valve data exist from the moment the sensors are enabled.
