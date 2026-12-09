@@ -109,6 +109,11 @@ class ScheduleManager:
         self._rooms: dict[str, Any] = {}
         self._unsub_tick: Callable[[], None] | None = None
 
+    @staticmethod
+    async def async_remove_stored(hass: HomeAssistant, entry_id: str) -> None:
+        """Delete the stored schedules of a config entry that was removed."""
+        await Store(hass, STORAGE_VERSION, f"{DOMAIN}.schedules.{entry_id}").async_remove()
+
     async def async_load(self) -> None:
         """Read the stored schedules, an unreadable room schedule is dropped with a warning."""
         data = await self._store.async_load() or {}

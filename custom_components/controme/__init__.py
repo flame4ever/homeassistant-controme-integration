@@ -99,6 +99,10 @@ async def async_remove_config_entry_device(
         domain == DOMAIN and identifier in present for domain, identifier in device.identifiers
     )
 
+async def async_remove_entry(hass: HomeAssistant, entry: ContromeConfigEntry) -> None:
+    """Delete what belongs to a removed config entry only: its stored schedules."""
+    await ScheduleManager.async_remove_stored(hass, entry.entry_id)
+
 async def async_unload_entry(hass: HomeAssistant, entry: ContromeConfigEntry) -> bool:
     """Unload a config entry, the panel goes away with the last one."""
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

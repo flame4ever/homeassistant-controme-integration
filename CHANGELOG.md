@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.5.1 (2026-12-09)
+
+### Fixes
+- **Setup form**: After an error (system not reachable, invalid house ID) the form keeps the address, the user and the house ID that were entered; only the password has to be typed again.
+- **Removal**: Removing the integration entry deletes its stored weekly schedules. Before, the file `controme.schedules.<entry>` stayed in the storage of Home Assistant.
+
 ## 2.5.0 (2026-12-09)
 
 ### New Features
