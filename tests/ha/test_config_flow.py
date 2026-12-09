@@ -263,6 +263,12 @@ async def test_auto_discovery_several_systems_cannot_connect_recovers(hass, cont
     )
     assert result["step_id"] == "select_system"
     assert result["errors"] == {"base": "cannot_connect"}
+    # The chosen system, the user and the house ID are kept, the password is not
+    assert {
+        str(key): key.description["suggested_value"]
+        for key in result["data_schema"].schema
+        if key.description and "suggested_value" in key.description
+    } == {"api_url": HOST, "user": USER, "haus_id": "1"}
 
     controme.set("temps", json=[])
     result = await hass.config_entries.flow.async_configure(
@@ -689,3 +695,47 @@ def test_is_ip_address(host, expected):
 def test_replace_host():
     assert replace_host("http://old.test", "10.0.0.1") == "http://10.0.0.1"
     assert replace_host("https://old.test:8443/a/b", "new.test") == "https://new.test:8443/a/b"
+
+
+def _suggested(result) -> dict:
+    """What the form of a step is filled with."""
+    return {
+        str(key): key.description["suggested_value"]
+        for key in result["data_schema"].schema
+        if key.description and "suggested_value" in key.description
+    }
+
+
+async def test_manual_entry_keeps_the_entered_values_after_an_error(hass, controme):
+    """Address, user and house ID do not have to be typed again, the password does."""
+    controme.set("temps", status=500)
+    entered = {**MANUAL, "api_url": "http://controme.test/", "haus_id": "01"}
+    result = await _start(hass, "manual")
+    assert _suggested(result) == {}
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], entered)
+    assert result["errors"] == {"base": "cannot_connect"}
+    assert _suggested(result) == {"api_url": "http://controme.test/", "user": USER, "haus_id": "01"}
+
+    # The same holds for an input that is refused before anything is asked from Controme
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {**entered, "haus_id": "abc"})
+    assert result["errors"] == {"haus_id": "invalid_haus_id"}
+    assert _suggested(result) == {"api_url": "http://controme.test/", "user": USER, "haus_id": "abc"}
+
+    controme.set("temps", json=[])
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], dict(MANUAL))
+    _assert_created(result)
+
+
+async def test_credentials_keep_the_entered_values_after_an_error(hass, controme, scan):
+    scan.return_value = [dict(FOUND)]
+    controme.set("temps", status=500)
+    result = await _start(hass, "auto")
+    assert result["step_id"] == "credentials"
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], dict(CREDENTIALS))
+    assert result["errors"] == {"base": "cannot_connect"}
+    # The address is not a field of this step and the password is never filled in
+    assert _suggested(result) == {"user": USER, "haus_id": "1"}
+
+    controme.set("temps", json=[])
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], dict(CREDENTIALS))
+    _assert_created(result)

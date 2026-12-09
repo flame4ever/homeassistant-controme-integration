@@ -157,3 +157,25 @@ async def test_devices_of_an_entry_that_is_not_loaded_stay(hass, loaded_entry):
     await hass.async_block_till_done()
     # Without the last data of Controme nothing can be told apart
     assert not await async_remove_config_entry_device(hass, loaded_entry, stale)
+
+
+async def test_removing_an_entry_deletes_its_stored_schedules(hass, loaded_entry, controme, hass_storage):
+    """The schedules belong to the entry, those of another entry stay."""
+    key = f"controme.schedules.{loaded_entry.entry_id}"
+    other = "controme.schedules.another_entry"
+    hass_storage[key] = {"version": 1, "key": key, "data": {"rooms": {}}}
+    hass_storage[other] = {"version": 1, "key": other, "data": {"rooms": {}}}
+
+    assert await hass.config_entries.async_remove(loaded_entry.entry_id)
+    await hass.async_block_till_done()
+    assert key not in hass_storage
+    assert other in hass_storage
+
+
+async def test_removing_an_entry_without_stored_schedules(hass, loaded_entry, controme, hass_storage):
+    """Works without a file; the storage fixture replaces the real deletion, where Home Assistant ignores a missing file."""
+    assert f"controme.schedules.{loaded_entry.entry_id}" not in hass_storage
+    result = await hass.config_entries.async_remove(loaded_entry.entry_id)
+    await hass.async_block_till_done()
+    assert result["require_restart"] is False
+    assert hass.config_entries.async_entries("controme") == []

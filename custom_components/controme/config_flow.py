@@ -184,16 +184,25 @@ class ContromeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self._show_step_form("manual_entry", {"base": "no_systems_found"})
 
     def _show_step_form(
-        self, step_id: str, errors: Optional[dict[str, str]] = None
+        self,
+        step_id: str,
+        errors: Optional[dict[str, str]] = None,
+        user_input: Optional[dict[str, Any]] = None,
     ) -> ConfigFlowResult:
-        """Show the form of the given step, optionally with errors."""
+        """Show the form of the given step, optionally with errors and the values entered before."""
+        # After an error the form keeps what was typed, except the password
+        entered = {key: value for key, value in (user_input or {}).items() if key != CONF_PASSWORD}
+
+        def with_entered(schema: vol.Schema) -> vol.Schema:
+            return self.add_suggested_values_to_schema(schema, entered) if entered else schema
+
         if step_id == "credentials":
             return self.async_show_form(
                 step_id="credentials",
                 description_placeholders={
                     "system": self._discovered_systems[0]["title"]
                 },
-                data_schema=STEP_CREDENTIALS_DATA_SCHEMA,
+                data_schema=with_entered(STEP_CREDENTIALS_DATA_SCHEMA),
                 errors=errors
             )
         if step_id == "select_system":
@@ -202,7 +211,7 @@ class ContromeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 description_placeholders={
                     "count": str(len(self._discovered_systems))
                 },
-                data_schema=vol.Schema({
+                data_schema=with_entered(vol.Schema({
                     vol.Required(CONF_API_URL): vol.In({
                         system["url"]: system["title"]
                         for system in self._discovered_systems
@@ -210,13 +219,13 @@ class ContromeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     vol.Required(CONF_USER): str,
                     vol.Required(CONF_PASSWORD): PASSWORD_SELECTOR,
                     vol.Required(CONF_HAUS_ID, default=DEFAULT_HAUS_ID): str,
-                }),
+                })),
                 errors=errors
             )
         # Manual entry
         return self.async_show_form(
             step_id="manual_entry",
-            data_schema=STEP_USER_DATA_SCHEMA,
+            data_schema=with_entered(STEP_USER_DATA_SCHEMA),
             errors=errors
         )
 
@@ -265,7 +274,7 @@ class ContromeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         haus_id = normalize_haus_id(user_input.get(CONF_HAUS_ID, DEFAULT_HAUS_ID))
         if haus_id is None:
             # Only digits are allowed, show the calling step again
-            return self._show_step_form(step_id, {CONF_HAUS_ID: "invalid_haus_id"})
+            return self._show_step_form(step_id, {CONF_HAUS_ID: "invalid_haus_id"}, user_input)
 
         # Prevent setting up the same house of a Controme system twice
         self._async_abort_entries_match({CONF_API_URL: base_url, CONF_HAUS_ID: haus_id})
@@ -288,7 +297,7 @@ class ContromeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors["base"] = "cannot_connect"
 
         # Show the calling step again with the errors
-        return self._show_step_form(step_id, errors)
+        return self._show_step_form(step_id, errors, user_input)
 
     @staticmethod
     def _is_same_system(entry: ConfigEntry, base_url: str, haus_id: str) -> bool:

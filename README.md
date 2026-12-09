@@ -72,7 +72,7 @@ The animation shows the bundled dashboard panel with made-up rooms and values.
 
 ## Removal
 
-1. Go to Settings -> Devices & Services -> Controme, open the menu of the entry (three dots) and choose "Delete". This removes the devices and entities of the integration from Home Assistant.
+1. Go to Settings -> Devices & Services -> Controme, open the menu of the entry (three dots) and choose "Delete". This removes the devices and entities of the integration from Home Assistant, and the weekly schedules stored for this entry.
 2. If you installed via HACS: open HACS, select "Controme" and choose "Remove" (or "Uninstall"). With a manual installation, delete the folder `custom_components/controme` instead.
 3. Restart Home Assistant.
 
