@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.5.0 (2026-12-09)
 
 ### New Features
 - **Dashboard Panel**: New panel "Controme" in the sidebar (`/controme-dashboard`, for all users) with the views Übersicht, Details and Verlauf, light and dark, from 375 px width. The house icon in the header leads back to the default dashboard, and the menu button also appears when the Home Assistant sidebar is always hidden. A single JavaScript file without dependencies or external requests.
