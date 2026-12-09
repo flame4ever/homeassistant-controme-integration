@@ -5,10 +5,7 @@
 // keep_temporary_temperature, which the integration checks against the allowlist of the
 // config entry.
 
-const STORAGE_MODE = "controme-panel-mode";
 const STORAGE_PERIOD = "controme-panel-period";
-const MODE_COMPACT = "compact";
-const MODE_EXPERT = "expert";
 const VIEW_ROOMS = "rooms";
 const VIEW_PRO = "pro";
 const VIEW_TIMELAPSE = "timelapse";
@@ -595,11 +592,8 @@ const TEXTS = {
     pro: "Details",
     timelapse: "Verlauf",
     config: "Konfiguration",
-    compact: "Einfach",
-    expert: "Erweitert",
     menu: "Menü",
     home: "Home Assistant",
-    viewMode: "Ansicht",
     loading: "Daten werden geladen …",
     noRooms: "Keine Controme-Räume gefunden.",
     current: "Aktuell",
@@ -709,11 +703,8 @@ const TEXTS = {
     pro: "Details",
     timelapse: "History",
     config: "Configuration",
-    compact: "Simple",
-    expert: "Advanced",
     menu: "Menu",
     home: "Home Assistant",
-    viewMode: "View",
     loading: "Loading data …",
     noRooms: "No Controme rooms found.",
     current: "Current",
@@ -942,7 +933,6 @@ const BASE_CSS = `
   --on-accent: #ffffff;
   --heat: var(--state-climate-heat-color, #f57c00);
   --toggle-bg: color-mix(in srgb, var(--text) 7%, transparent);
-  --toggle-on: var(--surface);
   --track: color-mix(in srgb, var(--text) 12%, transparent);
   --track-line: color-mix(in srgb, var(--text) 20%, transparent);
   --fill: var(--accent);
@@ -973,7 +963,6 @@ const BASE_CSS = `
   --on-accent: #ffffff;
   --heat: var(--state-climate-heat-color, #ff9d3b);
   --toggle-bg: color-mix(in srgb, var(--text) 7%, transparent);
-  --toggle-on: color-mix(in srgb, var(--text) 18%, var(--surface));
   --track: color-mix(in srgb, var(--text) 12%, transparent);
   --track-line: color-mix(in srgb, var(--text) 20%, transparent);
   --fill: var(--accent);
@@ -1032,21 +1021,6 @@ a { color: inherit; text-decoration: none; }
 }
 .tab:hover { color: var(--text); }
 .tab[aria-current="page"] { color: var(--accent-text); border-bottom-color: var(--accent); }
-.mode-toggle {
-  display: flex;
-  height: 32px;
-  padding: 2px;
-  border-radius: 16px;
-  background: var(--toggle-bg);
-  font-size: 12px;
-  font-weight: 500;
-}
-.mode-toggle button { min-width: 60px; padding: 0 10px; border-radius: 14px; color: var(--text-2); }
-.mode-toggle button[aria-pressed="true"] {
-  background: var(--toggle-on);
-  color: var(--text);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
-}
 .top-link { flex: 0 0 40px; width: 40px; height: 40px; padding: 9px; border-radius: 50%; color: var(--text-2); }
 .top-link:hover { background: var(--toggle-bg); }
 .main { flex: 1 1 auto; min-height: 0; overflow-y: auto; container-type: inline-size; }
@@ -1587,15 +1561,14 @@ const TIMELAPSE_CSS = `
 // Touch areas of at least 44 px on phones and touch screens, without changing how anything looks
 const TOUCH_CSS = `
 @media (max-width: 869px), (pointer: coarse) {
-  .mode-toggle button, .floor-title, .floor-action, .play-button, .tl-link,
+  .floor-title, .floor-action, .play-button, .tl-link,
   .duration-options button, .confirm-actions button, .top-link { position: relative; }
-  .mode-toggle button::after, .floor-title::after, .floor-action::after, .play-button::after,
+  .floor-title::after, .floor-action::after, .play-button::after,
   .tl-link::after, .duration-options button::after, .confirm-actions button::after, .tl-progress::after,
   .top-link::after, .card-toggle::after {
     content: "";
     position: absolute;
   }
-  .mode-toggle button::after { inset: -8px 0; }
   .floor-title { min-width: 44px; }
   .floor-title::after { inset: -6px 0; }
   .floor-action::after { inset: -6px; }
@@ -1621,7 +1594,6 @@ export class ContromePanel extends Base {
     this._hass = null;
     this._route = null;
     this._narrow = false;
-    this._mode = this._readMode();
     this._period = this._readPeriod();
     // The period under the thumb while the slider is dragged, null otherwise
     this._periodPreview = null;
@@ -1817,35 +1789,11 @@ export class ContromePanel extends Base {
     if (field && field.value !== value) field.value = value;
   }
 
-  _readMode() {
-    try {
-      const stored = globalThis.localStorage?.getItem(STORAGE_MODE);
-      return stored === MODE_COMPACT ? MODE_COMPACT : MODE_EXPERT;
-    } catch (_err) {
-      return MODE_EXPERT;
-    }
-  }
-
-  _setMode(mode) {
-    this._mode = mode;
-    try {
-      globalThis.localStorage?.setItem(STORAGE_MODE, mode);
-    } catch (_err) {
-      // Private windows may refuse storage, the mode then only lasts for this visit
-    }
-    this._render();
-  }
-
   _viewFromRoute(route) {
     const segment = String(route?.path ?? "").replace(/^\/+/, "").split("/")[0];
     const match = Object.entries(ROUTE_SEGMENTS).find(([, value]) => value === segment);
     // Links from before the views were renamed still open their view
     return match ? match[0] : OLD_ROUTE_SEGMENTS[segment] ?? VIEW_ROOMS;
-  }
-
-  /** The compact mode only has the room view. */
-  _activeView() {
-    return this._mode === MODE_COMPACT ? VIEW_ROOMS : this._view;
   }
 
   _setView(view) {
@@ -1975,8 +1923,8 @@ export class ContromePanel extends Base {
 
   _renderApp() {
     const texts = this._texts();
-    const view = this._activeView();
-    const views = this._mode === MODE_COMPACT ? [VIEW_ROOMS] : [VIEW_ROOMS, VIEW_PRO, VIEW_TIMELAPSE];
+    const view = this._view;
+    const views = [VIEW_ROOMS, VIEW_PRO, VIEW_TIMELAPSE];
     const current = (name) => (name === view || (view === VIEW_ROOM && name === VIEW_PRO) ? ' aria-current="page"' : "");
     const tabs = views
       .map(
@@ -1984,18 +1932,13 @@ export class ContromePanel extends Base {
       )
       .join("");
     const user = this._hass.user;
-    const pressed = (mode) => (this._mode === mode ? "true" : "false");
     return `<div class="app">
       <div class="column">
         <header class="topbar">
           <button type="button" class="menu-button" data-action="toggle-menu" aria-label="${escapeHtml(texts.menu)}">${icon("menu")}</button>
           <span class="topbar-title">${escapeHtml(texts.title)}</span>
-          ${views.length > 1 ? `<nav class="tabs" aria-label="${escapeHtml(texts.title)}">${tabs}</nav>` : ""}
+          <nav class="tabs" aria-label="${escapeHtml(texts.title)}">${tabs}</nav>
           <span class="spacer"></span>
-          <div class="mode-toggle" role="group" aria-label="${escapeHtml(texts.viewMode)}">
-            <button type="button" data-action="mode" data-mode="${MODE_COMPACT}" aria-pressed="${pressed(MODE_COMPACT)}">${escapeHtml(texts.compact)}</button>
-            <button type="button" data-action="mode" data-mode="${MODE_EXPERT}" aria-pressed="${pressed(MODE_EXPERT)}">${escapeHtml(texts.expert)}</button>
-          </div>
           ${user?.is_admin ? `<a class="top-link" href="${CONFIG_PATH}" data-action="open-config" aria-label="${escapeHtml(texts.config)}" title="${escapeHtml(texts.config)}">${icon("cog")}</a>` : ""}
           <a class="top-link top-home" href="${HOME_PATH}" data-action="open-home" aria-label="${escapeHtml(texts.home)}" title="${escapeHtml(texts.home)}">${icon("homeAssistant")}</a>
         </header>
@@ -2034,9 +1977,6 @@ export class ContromePanel extends Base {
       case "navigate":
         event.preventDefault();
         this._navigate(target.dataset.view);
-        break;
-      case "mode":
-        this._setMode(target.dataset.mode);
         break;
       case "toggle-menu":
         this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true }));
@@ -2144,20 +2084,15 @@ export class ContromePanel extends Base {
     this._render();
   }
 
-  _expandedKey(roomKey) {
-    return `${this._mode}:${roomKey}`;
-  }
-
-  /** Cards are open in the expert mode and closed in the compact mode, until toggled. */
+  /** Cards are open until toggled. */
   _isExpanded(room) {
-    const stored = this._expanded.get(this._expandedKey(room.key));
-    return stored ?? this._mode === MODE_EXPERT;
+    return this._expanded.get(room.key) ?? true;
   }
 
   _toggleCard(roomKey) {
     const room = collectRooms(this._hass).find((candidate) => candidate.key === roomKey);
     if (!room) return;
-    this._expanded.set(this._expandedKey(roomKey), !this._isExpanded(room));
+    this._expanded.set(roomKey, !this._isExpanded(room));
     this._render();
   }
 
@@ -2171,7 +2106,7 @@ export class ContromePanel extends Base {
     const floor = groupFloors(collectRooms(this._hass)).find((candidate) => candidate.key === floorKey);
     if (!floor) return;
     const open = !floor.rooms.every((room) => this._isExpanded(room));
-    for (const room of floor.rooms) this._expanded.set(this._expandedKey(room.key), open);
+    for (const room of floor.rooms) this._expanded.set(room.key, open);
     this._render();
   }
 
@@ -2184,7 +2119,7 @@ export class ContromePanel extends Base {
         ${escapeHtml(floor.name || texts.floorFallback)}${icon("chevronDown")}
       </button>
       <span class="spacer"></span>
-      ${this._activeView() === VIEW_ROOMS ? `<button type="button" class="floor-action" data-action="toggle-all" data-floor="${escapeHtml(floor.key)}"
+      ${this._view === VIEW_ROOMS ? `<button type="button" class="floor-action" data-action="toggle-all" data-floor="${escapeHtml(floor.key)}"
         aria-label="${escapeHtml(texts.expandAll)}" title="${escapeHtml(texts.expandAll)}">${icon("chevronDoubleDown")}</button>` : ""}
     </div>`;
   }

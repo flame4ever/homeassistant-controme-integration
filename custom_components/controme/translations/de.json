@@ -75,7 +75,7 @@
                 },
                 "data_description": {
                     "stale_threshold": "Minuten ohne Übertragung, nach denen ein Sensor als veraltet gilt (mindestens 5, höchstens 1440, Standard 15).",
-                    "panel_write_entities": "Nur diese Räume lassen sich im Dashboard-Panel kurzzeitig anheben, alle anderen sind nur lesbar. Das schützt nur das Panel: Dienste, Automationen und andere Karten werden nicht eingeschränkt, und es ist keine Benutzerrechteverwaltung. Eine umbenannte Entität bleibt auf dieser Liste."
+                    "panel_write_entities": "Standardmäßig sind alle Räume ausgewählt. Nur die ausgewählten Räume lassen sich im Dashboard-Panel ändern (kurzzeitig anheben, Zeitprogramm), alle anderen sind nur lesbar. Das schützt nur das Panel: Dienste, Automationen und andere Karten werden nicht eingeschränkt, und es ist keine Benutzerrechteverwaltung. Eine umbenannte Entität bleibt auf dieser Liste."
                 }
             }
         }

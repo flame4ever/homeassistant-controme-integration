@@ -75,7 +75,7 @@
                 },
                 "data_description": {
                     "stale_threshold": "Minutes without a transmission after which a sensor counts as stale (minimum 5, maximum 1440, default 15).",
-                    "panel_write_entities": "Only these rooms can be raised temporarily in the dashboard panel, all others are read only. This only protects the panel: services, automations and other cards are not restricted, and it is no user permission system. Renaming an entity keeps it on this list."
+                    "panel_write_entities": "All rooms are selected by default. Only the selected rooms can be changed in the dashboard panel (temporary raise, schedule), all others are read only. This only protects the panel: services, automations and other cards are not restricted, and it is no user permission system. Renaming an entity keeps it on this list."
                 }
             }
         }

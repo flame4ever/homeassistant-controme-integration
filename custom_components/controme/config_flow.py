@@ -278,21 +278,29 @@ class ContromeOptionsFlow(config_entries.OptionsFlow):
             # The number selector returns a float, the threshold is stored in whole minutes.
             # The selector returns entity IDs, stored are the registry IDs of this entry's rooms
             selected = set(user_input.get(CONF_PANEL_WRITE_ENTITIES) or [])
-            return self.async_create_entry(
-                data={
-                    CONF_STALE_THRESHOLD: int(user_input[CONF_STALE_THRESHOLD]),
-                    CONF_PANEL_WRITE_ENTITIES: [
-                        room.id for room in self._climate_entries() if room.entity_id in selected
-                    ],
-                }
-            )
+            rooms = self._climate_entries()
+            chosen = [room.id for room in rooms if room.entity_id in selected]
+            data: dict[str, Any] = {CONF_STALE_THRESHOLD: int(user_input[CONF_STALE_THRESHOLD])}
+            # Disabled rooms cannot be chosen, they count here so that they are not released unseen
+            total = len(self._climate_entries(include_disabled=True))
+            previous = self.config_entry.options.get(CONF_PANEL_WRITE_ENTITIES)
+            if not total:
+                # Nothing to choose from: the stored choice stays as it is
+                if previous is not None:
+                    data[CONF_PANEL_WRITE_ENTITIES] = list(previous)
+            elif len(chosen) != total:
+                data[CONF_PANEL_WRITE_ENTITIES] = chosen
+            # Every room chosen: the option stays out, so rooms that are added later are allowed too
+            return self.async_create_entry(data=data)
 
         # self.config_entry is provided by OptionsFlow, entries without the option use the default
         # Stored values below the minimum are shown raised to the minimum
         threshold = stale_threshold_minutes(self.config_entry.options)
         rooms = self._climate_entries()
         # Registry IDs or, from an earlier version, entity IDs; others cannot block saving
-        stored = set(self.config_entry.options.get(CONF_PANEL_WRITE_ENTITIES) or [])
+        # Without the option every room is allowed
+        option = self.config_entry.options.get(CONF_PANEL_WRITE_ENTITIES)
+        stored = set(option or [])
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema({
@@ -305,10 +313,13 @@ class ContromeOptionsFlow(config_entries.OptionsFlow):
                         mode=NumberSelectorMode.BOX,
                     )
                 ),
-                # Empty by default: the panel may not write to any room
+                # All rooms by default; an emptied list locks every room
                 vol.Optional(
                     CONF_PANEL_WRITE_ENTITIES,
-                    default=[room.entity_id for room in rooms if {room.id, room.entity_id} & stored],
+                    default=[
+                        room.entity_id for room in rooms
+                        if option is None or {room.id, room.entity_id} & stored
+                    ],
                 ): EntitySelector(
                     EntitySelectorConfig(
                         domain="climate",
@@ -320,11 +331,12 @@ class ContromeOptionsFlow(config_entries.OptionsFlow):
             }),
         )
 
-    def _climate_entries(self) -> list[er.RegistryEntry]:
-        """Return the enabled climate entities of this config entry."""
+    def _climate_entries(self, include_disabled: bool = False) -> list[er.RegistryEntry]:
+        """Return the enabled climate entities of this config entry, on request also the disabled."""
         registry = er.async_get(self.hass)
         return [
             entry
             for entry in er.async_entries_for_config_entry(registry, self.config_entry.entry_id)
-            if entry.domain == "climate" and entry.platform == DOMAIN and entry.disabled_by is None
+            if entry.domain == "climate" and entry.platform == DOMAIN
+            and (include_disabled or entry.disabled_by is None)
         ]

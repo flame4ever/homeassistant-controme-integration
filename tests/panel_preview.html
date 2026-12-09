@@ -17,7 +17,7 @@
 // Offline preview of the dashboard panel with a mock hass object and made-up data.
 // Serve the repository root from localhost (py -3.13 -m http.server --bind 127.0.0.1 8765),
 // then open /tests/panel_preview.html with these optional query parameters:
-//   view=rooms|pro|timelapse   mode=compact   dark=1   lang=en
+//   view=rooms|pro|timelapse   dark=1   lang=en
 //   allow=all|none             valves=mean|none   history=error   write=error|unauthorized
 //   frame=0..288               extras=0 (leave out the edge-case floor)
 //   view=room&room=<entity ID without climate.>
@@ -305,16 +305,9 @@ history.pushState = (_state, _title, url) => {
   window.__panelCalls.push({ navigate: url });
   panel.route = { prefix: "/controme-dashboard", path: String(url).replace("/controme-dashboard", "") };
 };
-if (params.get("mode") === "compact") {
-  localStorage.setItem("controme-panel-mode", "compact");
-} else {
-  localStorage.setItem("controme-panel-mode", "expert");
-}
 panel.narrow = window.innerWidth < 768 && params.get("narrow") !== "0";
 panel.route = { prefix: "/controme-dashboard", path: `/${segments[view] ?? "uebersicht"}` };
 panel.panel = { url_path: "controme-dashboard" };
-// The panel reads the stored mode when it is created
-panel._mode = params.get("mode") === "compact" ? "compact" : "expert";
 panel.hass = hass;
 if (params.get("frame") !== null) {
   // The history is loaded asynchronously, wait for it before jumping to the frame

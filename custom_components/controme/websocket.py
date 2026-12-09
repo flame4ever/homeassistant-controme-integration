@@ -1,7 +1,7 @@
 """WebSocket commands of the dashboard panel: its configuration and its write paths.
 
 The panel never calls a service itself. A write is checked here against the allowlist
-of the config entry (empty by default, so everything is read only) and only then runs
+of the config entry (without a stored choice every room of the entry) and only then runs
 one service for exactly one entity: a temporary temperature, its end, or keeping it.
 Saving the weekly schedule of a room passes the same check; the schedule itself
 switches only rooms that are still on the allowlist at the switching time.
@@ -41,10 +41,19 @@ def allowed_entities(hass: HomeAssistant, entry: ConfigEntry) -> list[str]:
 
     The option stores entity registry IDs, so a later entity with a reused entity ID is not
     allowed. Options saved by an earlier version hold entity IDs, the registry resolves both.
+    Without the option nothing was chosen, then every room of the entry is allowed, also
+    rooms that are added later. An empty list allows none.
     """
     registry = er.async_get(hass)
+    stored = entry.options.get(CONF_PANEL_WRITE_ENTITIES)
+    if stored is None:
+        return [
+            registered.entity_id
+            for registered in er.async_entries_for_config_entry(registry, entry.entry_id)
+            if registered.platform == DOMAIN and registered.domain == CLIMATE_DOMAIN
+        ]
     allowed = []
-    for stored_id in entry.options.get(CONF_PANEL_WRITE_ENTITIES) or []:
+    for stored_id in stored:
         registered = registry.async_get(stored_id)
         if (
             registered is not None

@@ -300,10 +300,14 @@ test("layout: height without the safe area, touch areas on phones", () => {
   assert.ok(source.includes("calc(100dvh - var(--safe-area-inset-top, 0px) - var(--safe-area-inset-bottom, 0px))"));
   assert.ok(!/height: 100dvh/.test(source));
   const touch = source.slice(source.indexOf("const TOUCH_CSS"), source.indexOf("const STYLE"));
-  for (const selector of [".mode-toggle button::after", ".floor-title::after", ".floor-action::after", ".play-button::after", ".tl-link::after", ".tl-progress::after"]) {
+  for (const selector of [".floor-title::after", ".floor-action::after", ".play-button::after", ".tl-link::after", ".tl-progress::after"]) {
     assert.ok(touch.includes(selector), selector);
   }
   assert.ok(touch.includes("max-width: 869px"));
+  // One view for everybody: no switch between a simple and an advanced mode, cards start open
+  assert.ok(!source.includes("mode-toggle") && !source.includes('data-action="mode"'));
+  assert.ok(source.includes("const views = [VIEW_ROOMS, VIEW_PRO, VIEW_TIMELAPSE];"));
+  assert.ok(source.includes("return this._expanded.get(room.key) ?? true;"));
   assert.ok(touch.includes(".tl-area, .tl-axis { pointer-events: none; }"), "nothing covers the timeline");
 });
 
@@ -817,7 +821,7 @@ test("history: the period comes from a fixed list, its slots and axis follow it"
   const input = source.slice(source.indexOf("  _onInput(event) {"), source.indexOf("  _syncPeriodInput() {"));
   assert.ok(!input.includes("_setPeriod") && !input.includes("callWS"), "moving the slider loads nothing before the release");
   assert.ok(input.includes("this._periodPreview = hours;") && input.includes("this._stopPlayback();"), "the dragged period is state, not only DOM");
-  const sync = source.slice(source.indexOf("  _syncPeriodInput() {"), source.indexOf("  _readMode() {"));
+  const sync = source.slice(source.indexOf("  _syncPeriodInput() {"), source.indexOf("  _viewFromRoute(route) {"));
   assert.ok(sync.includes("this._shownPeriod()") && !sync.includes("activeElement"), "a render during the drag keeps the thumb");
   const view = source.slice(source.indexOf("  _renderTimelapse(floors) {"), source.indexOf("  _valveSeries(entityId) {"));
   assert.equal(view.split("texts.periods[this._shownPeriod()]").length - 1, 2, "label and aria text follow the dragged period");

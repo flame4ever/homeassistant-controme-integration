@@ -21,7 +21,8 @@ DEFAULT_STALE_THRESHOLD: Final = 15
 MIN_STALE_THRESHOLD: Final = 5
 MAX_STALE_THRESHOLD: Final = 1440
 
-# Option: climate entities the dashboard panel may write to, empty = everything is read only
+# Option: climate entities the dashboard panel may write to. Missing = every room of the entry,
+# an empty list = everything is read only
 CONF_PANEL_WRITE_ENTITIES: Final = "panel_write_entities"
 
 # Entity services of the climate entities

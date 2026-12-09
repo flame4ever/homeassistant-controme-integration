@@ -791,7 +791,9 @@ class PanelHass:
         self.entry = type("Entry", (), {
             "entry_id": "entry1", "state": state,
             "data": {"api_url": BASE, "user": USER, "password": PASSWORD, "haus_id": "1"},
-            "options": {"stale_threshold": 15, "panel_write_entities": list(write_entities)},
+            # None: the option was never saved
+            "options": {"stale_threshold": 15} if write_entities is None else {
+                "stale_threshold": 15, "panel_write_entities": list(write_entities)},
         })()
         self.entities = {
             ROOM: RegistryEntry(ROOM, "controme", "climate", "entry1"),
@@ -865,6 +867,28 @@ def test_panel_write_refused_without_a_call():
                      entity_id=entity_id, temperature=21.5, duration=30)
         assert (err.translation_domain, err.translation_key) == ("controme", key), entity_id
         assert hass.calls == [], entity_id
+
+
+def test_panel_without_the_option_every_room_of_the_entry_is_allowed():
+    hass = PanelHass(None)
+    install_registry(hass)
+    connection = PanelConnection()
+    websocket.websocket_panel_config(hass, connection, {"id": 3, "type": "controme/panel/config"})
+    # Not the room of another integration and not a sensor
+    assert connection.results == [(3, {"write_entities": sorted([ROOM, OTHER_ROOM])})]
+    panel_write(hass, entity_id=ROOM, temperature=21.5, duration=30)
+    assert [call[1] for call in hass.calls] == ["set_temporary_temperature"]
+    for entity_id in (FOREIGN, ALIEN_SENSOR):
+        err = raises(ha_stubs.ServiceValidationError, panel_write, hass,
+                     entity_id=entity_id, temperature=21.5, duration=30)
+        assert err.translation_key == "panel_not_a_room"
+    assert len(hass.calls) == 1
+    # An empty list still locks every room
+    locked = PanelHass([])
+    install_registry(locked)
+    connection = PanelConnection()
+    websocket.websocket_panel_config(locked, connection, {"id": 4, "type": "controme/panel/config"})
+    assert connection.results == [(4, {"write_entities": []})]
 
 
 def test_panel_write_entry_not_loaded():
@@ -964,11 +988,14 @@ def test_panel_config_returns_current_entity_ids_for_registry_ids():
     assert connection.results == [(3, {"write_entities": [ROOM]})]
 
 
-def options_flow(options, user_input):
+def options_flow(options, user_input, disabled_room=True, rooms=True):
     flow = config_flow.ContromeOptionsFlow()
     hass = PanelHass()
     install_registry(hass)
-    hass.entities["climate.disabled"] = RegistryEntry("climate.disabled", "controme", "climate", "entry1", "user")
+    if not rooms:
+        del hass.entities[ROOM], hass.entities[OTHER_ROOM]
+    if disabled_room:
+        hass.entities["climate.disabled"] = RegistryEntry("climate.disabled", "controme", "climate", "entry1", "user")
     flow.hass = hass
     flow.config_entry = type("Entry", (), {"options": options, "entry_id": "entry1"})()
     flow.async_create_entry = lambda data: data
@@ -977,9 +1004,19 @@ def options_flow(options, user_input):
 
 
 def test_options_flow_allowlist():
-    # Empty by default, the threshold stays an integer
+    # Nothing chosen locks every room, the threshold stays an integer
     assert options_flow({}, {"stale_threshold": 20.0}) == {
         "stale_threshold": 20, "panel_write_entities": []}
+    # All rooms chosen: the option stays out, so later rooms are allowed too
+    everything = {"stale_threshold": 20, "panel_write_entities": [ROOM, OTHER_ROOM, FOREIGN]}
+    assert options_flow({"panel_write_entities": []}, everything, disabled_room=False) == {"stale_threshold": 20}
+    # A disabled room cannot be chosen: the list is stored, so it is not released unseen later
+    assert options_flow({}, everything) == {
+        "stale_threshold": 20, "panel_write_entities": [f"uuid-{ROOM}", f"uuid-{OTHER_ROOM}"]}
+    # Without any room the stored choice stays: locked stays locked, never chosen stays never chosen
+    assert options_flow({"panel_write_entities": []}, {"stale_threshold": 20},
+                        disabled_room=False, rooms=False) == {"stale_threshold": 20, "panel_write_entities": []}
+    assert options_flow({}, {"stale_threshold": 20}, disabled_room=False, rooms=False) == {"stale_threshold": 20}
     # Saved as registry IDs, only rooms of this entry
     assert options_flow({}, {"stale_threshold": 20, "panel_write_entities": [ROOM, FOREIGN, "climate.gone"]}) == {
         "stale_threshold": 20, "panel_write_entities": [f"uuid-{ROOM}"]}
@@ -1000,6 +1037,12 @@ def test_options_flow_form_offers_only_this_entry_and_filters_default():
     assert captured["domain"] == "climate" and captured["multiple"] is True
     key = next(key for key in form["data_schema"] if key == "panel_write_entities")
     assert key.default == [ROOM, OTHER_ROOM]
+    # Never saved: all rooms are preselected; an empty list stays empty
+    for options, expected in (({}, [ROOM, OTHER_ROOM]), ({"panel_write_entities": []}, []),
+                              ({"panel_write_entities": [f"uuid-{ROOM}"]}, [ROOM])):
+        form = options_flow(options, None)
+        key = next(key for key in form["data_schema"] if key == "panel_write_entities")
+        assert key.default == expected, options
 
 
 def panel_action(hass, handler, command, temperature=21.5):
