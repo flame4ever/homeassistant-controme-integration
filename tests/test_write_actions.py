@@ -20,10 +20,28 @@ from custom_components.controme import api, climate, config_flow, helpers, servi
 
 SESSION = ha_stubs.SESSION
 HVACMode = ha_stubs.HVACMode
+class ReauthEntry:
+    """The config entry as far as a refused write uses it."""
+
+    def __init__(self):
+        self.reauth_started = 0
+
+    def async_start_reauth(self, hass):
+        self.reauth_started += 1
+
+
+class FakeHass:
+    def __init__(self):
+        self.reauth_entry = ReauthEntry()
+        entry = self.reauth_entry
+        self.config_entries = type("Entries", (), {
+            "async_get_entry": lambda _self, entry_id: entry if entry_id == "entry1" else None})()
+
+
 class FakeCoordinator:
     def __init__(self, data):
         self.data = data
-        self.hass = object()
+        self.hass = FakeHass()
         self.last_update_success = True
         self.refreshes = 0
         self.scenes = None
@@ -737,6 +755,8 @@ def test_reset_errors_from_write_are_passed_on():
     err = raises(ha_stubs.HomeAssistantError, reset_call, entity)
     assert err.translation_key == "auth_failed"
     assert len(SESSION.posts) == 1
+    # Refused credentials ask the user for new ones
+    assert entity.hass.reauth_entry.reauth_started == 1
 
 
 def test_reset_registered():

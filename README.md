@@ -6,7 +6,19 @@
 
 ![Integration Example](https://github.com/flame4ever/homeassistant-controme-integration/blob/main/Example.png)
 
-Home Assistant integration for Controme heating systems. This integration allows you to control and monitor your Controme heating system through Home Assistant.
+Home Assistant integration for Controme heating systems. [Controme](https://www.controme.com) Smart-Heat-OS is a single-room control for underfloor heating and radiators: a mini server in your network reads the room sensors and drives the valves of the heating circuits. This integration reads that server over its local HTTP API and lets you control and monitor every room in Home Assistant, without any cloud.
+
+![Dashboard panel: overview, temporary raise, weekly schedule, details and history](https://raw.githubusercontent.com/flame4ever/homeassistant-controme-integration/main/docs/panel-demo.gif)
+
+The animation shows the bundled dashboard panel with made-up rooms and values.
+
+## Use cases
+
+- **See every room at a glance:** current and target temperature, humidity, valve opening and whether a room is heating, in the bundled panel or on your own dashboards.
+- **Warm up a room for a while:** raise a bathroom for 2 hours from the panel or with an action, without changing its permanent target.
+- **Heat by schedule or presence:** a weekly schedule per room in the panel, or your own automations with `climate.set_temperature` (e.g. lower the target when a window opens or nobody is home).
+- **Find out why a room stays cold:** the history view plays back temperatures and valve openings of the whole house for up to 10 days, the control deviation sensor shows how far a room is from its target.
+- **Notice dead sensors:** the transmission monitoring flags room sensors that stopped sending, e.g. because of an empty battery.
 
 ## Features
 
@@ -23,6 +35,9 @@ Home Assistant integration for Controme heating systems. This integration allows
 - List of the Controme temperature scenes
 - Services for temporary temperatures, resetting them and single-room scenes
 - Dashboard panel with room cards, a detail view and a history view of up to 10 days (see "Dashboard Panel")
+- Weekly schedule per room for temporary raises, run by Home Assistant
+- Discovery of the mini server on the network, reconfiguration and re-authentication without removing the integration
+- Diagnostics download with redacted address and credentials
 - Automatic updates every 60 seconds
 
 ## Installation
@@ -43,9 +58,15 @@ Home Assistant integration for Controme heating systems. This integration allows
 3. Search for "Controme"
 4. Choose whether the integration should search your network for the Controme system or whether you enter it manually
 5. Enter your Controme API details:
-   - API URL (e.g., http://192.168.1.100/)
-   - Username
-   - Password
+   - **API URL**: address of the Controme mini server, e.g. `http://192.168.1.100` (`http://` is added if missing). Not asked if the system was found automatically.
+   - **Username** and **Password**: a Controme user that may change temperatures. The password is shown masked.
+   - **House ID**: the number of the house in Controme, usually `1` (sometimes `2`). Only digits. It becomes part of all entity IDs and cannot be changed later.
+
+**Found automatically:** Home Assistant offers a Controme mini server it sees in the network (DHCP, host name containing `contromeminiserver`) under Settings -> Devices & Services -> Discovered. If the server later gets another IP address, the address of the existing entry is updated (only for an entry set up with an IP address; with several houses on one server only for one of them). Servers with another host name, and a second server next to one that was set up by its host name, are found by the search in step 4 or entered manually.
+
+**Changing the connection later:** Settings -> Devices & Services -> Controme -> menu of the entry (three dots) -> "Reconfigure" changes the address, username and password without removing anything. The house ID stays.
+
+**Wrong credentials:** if Controme refuses a change because of the username or password, Home Assistant asks for them again ("Reauthentication required" under Settings -> Devices & Services).
 
 **Note on credentials:** During setup the integration only checks that the Controme system is reachable (the read API needs no login). Username and password are only checked when a target temperature is set. If they are wrong, setting a temperature fails with an authentication error.
 
@@ -56,6 +77,16 @@ Home Assistant integration for Controme heating systems. This integration allows
 3. Restart Home Assistant.
 
 Nothing is reset on the Controme system: target temperatures and temporary temperatures that were set via Home Assistant stay as they are. Change them in Controme if needed.
+
+## Supported devices
+
+- **Controme Smart-Heat-OS mini server** with the local JSON API (`/get/json/v1/...` and `/set/json/v1/...`), reached over HTTP in the local network. Developed and tested with a Raspberry Pi based mini server; its firmware reports no version through the API, so none can be named here.
+- All rooms, floors, room sensors, return sensors and outputs (valves or relays) that this API reports are supported, for underfloor heating and radiators alike.
+- **Not supported:** the Controme cloud access (the integration only talks to the server in your network), systems without the JSON API, and everything the API does not offer: heating programs, boiler or heat pump control, weather data, window contacts and switching the operation mode.
+
+## How data is updated
+
+The integration polls the Controme server every 60 seconds (`/temps/` for the rooms and `/outs/` for the outputs), which is as often as the values change in practice. The scene list and the room icons are read at most every 10 minutes. After a change from Home Assistant the room is read again about 10 seconds later. There is no push from Controme. If the server cannot be reached, the room entities turn unavailable until it answers again; this is logged once when it starts and once when it ends. Rooms, outputs and sensors that are added in Controme appear in Home Assistant with the next update, without a reload.
 
 ## Entities Created
 
@@ -85,7 +116,7 @@ For each room, the integration creates:
 The Controme hub device gets three diagnostic entities, based on the "last transmission" time Controme reports for every sensor:
 - **Last transmission** (`sensor.controme_last_transmission`, timestamp): the newest transmission of all sensors
 - **Stale sensors** (`sensor.controme_stale_sensors`, number): sensors whose last transmission is older than the threshold
-- **Transmission problem** (`binary_sensor.controme_transmission_problem`, problem): on if at least one sensor is stale. The attributes `threshold_minutes` and `stale_sensors` list up to 20 stale sensors (oldest first) with room, description, name and last transmission.
+- **Transmission problem** (`binary_sensor.controme_transmission_problem`, problem): on if at least one sensor is stale. The attributes `threshold_minutes` and `stale_sensors` list up to 20 stale sensors (oldest first) with room, sensor (its Controme description), name and last transmission (keys `room`, `sensor`, `name`, `last_transmission`).
 
 The values are recalculated every minute, so a sensor keeps aging and the problem flag turns on even while the Controme system cannot be reached. Sensors without a readable timestamp never count as stale.
 
@@ -102,7 +133,7 @@ If the Controme system reports its software date, branch and hardware via `/info
 
 ## Dashboard Panel
 
-The integration adds a panel "Controme" to the Home Assistant sidebar (`/controme-dashboard`) for all users. It works without any configuration; all rooms are released for changes from the panel unless you restrict this (see below). The panel makes no requests outside Home Assistant, it has no Controme logo or images, and it takes its colors and font from your Home Assistant theme, so it follows light and dark mode and your own theme. The design and the names of the views are the integration's own. The house icon in the header leads back to your default dashboard and the cog (admins only) to the options of the integration; on narrow screens, and when the Home Assistant sidebar is set to always hidden, the menu button at the top left opens the Home Assistant sidebar.
+The integration adds a panel "Controme" to the Home Assistant sidebar (`/controme-dashboard`) for all users. It works without any configuration; all rooms are released for changes from the panel unless you restrict this (see below). The panel makes no requests outside Home Assistant, the Controme logo in its header is a file of the integration itself, and it takes its colors and font from your Home Assistant theme, so it follows light and dark mode and your own theme. The design and the names of the views are the integration's own. The house icon in the header leads back to your default dashboard and the cog (admins only) to the options of the integration; on narrow screens, and when the Home Assistant sidebar is set to always hidden, the menu button at the top left opens the Home Assistant sidebar.
 
 - **Room names:** the panel shows the names Controme reports (the integration gives them to the room devices, refreshed when the integration is loaded: Home Assistant start or reload). Renaming a device in Home Assistant does not change the name in the panel.
 - **Übersicht:** one card per room with the current temperature, the target below the name, and, opened, the boost slider and the schedule.
@@ -115,13 +146,13 @@ The integration adds a panel "Controme" to the Home Assistant sidebar (`/controm
 - Numbers with 2 decimals: the sensors current temperature, target temperature and total offset.
 - History view: the 5 minute statistics of the recorder (`recorder/statistics_during_period`). Without the recorder the view says so and shows the current values, the other views keep working. Gaps stay open and are not interpolated.
 - Valve history: the sensors `sensor.controme_<room>_output_<key>` (one per output) if they are enabled, otherwise the room mean from `sensor.controme_<room>_valve`, otherwise there are no valve bars in the history view. Both are enabled unless you disabled them yourself; the history of a sensor starts when it is enabled.
-- The valve and output sensors are created during setup. If `/outs/` could not be read at that moment, or outputs are added later, their sensors are missing until the integration is reloaded.
+- The valve and output sensors are created as soon as `/outs/` reports outputs for a room, also later without a reload.
 - On relay systems the outputs are only 0 or 1, so a valve bar then looks almost empty. This cannot be told apart from a nearly closed valve; the raw value is in the tooltip.
 
 ### Which rooms the panel may change
 Settings -> Devices & Services -> Controme -> Configure -> "Rooms the panel may change". **By default all rooms are released**, also rooms that are added in Controme later. Remove a room from the list to lock it: its slider then shows "Nur Anzeige" and its schedule pauses. With an empty list everything is read only. As soon as the list does not hold all rooms, a room added later is locked until you add it. A room whose climate entity is disabled in Home Assistant cannot be selected; saving the options then stores the selected rooms as a list. A list saved by an earlier version stays as it is, also an empty one (for example after only the threshold was changed): select all rooms and save to release everything, the list is then dropped and later rooms are released too.
 
-For a released room, the slider in the room view raises the target temporarily (from the current target up to +5 K, at most 30 °C, in steps of 0.5) for an explicit duration of 30 minutes to 3 hours. Releasing the slider or pressing Enter only opens a confirmation in the card; **only "Bestätigen" sends something**. The panel then shows "wird übernommen" until Controme reports the value or for at most 30 seconds. If a firmware reports the attributes of a running temporary value, the slider and its +5 K limit start from the permanent target, so a raise cannot be stacked, and the card shows e.g. "Danach: 21,0° um 17:30". The tested firmware does not report them, so the integration itself remembers a raise with a duration, also across a restart (attributes `raise_until` and `raise_previous_target`, not recorded). The card then shows the same display, the remaining time, ✕ to end the raise, the pencil to choose another duration and "Dauerhaft übernehmen". Each of these opens a confirmation first. The remaining time is **an estimate**: Controme treats the duration only as approximate. If Controme reports another value, the raise disappears from the card; if the planned end has passed and Controme still reports the value, the card says so. The integration never ends a raise on its own. The value is sent through the WebSocket command `controme/panel/set_temporary_temperature`, which checks on the server that the entity is a Controme climate entity, that its config entry is loaded and that it is on the list of exactly this entry, and only then calls `controme.set_temporary_temperature` for this one entity. Ending and keeping use `controme/panel/reset_temporary_temperature` and `controme/panel/keep_temporary_temperature` with the same checks; keeping sends the running value as the permanent target. The list stores entity registry IDs: a renamed entity stays on it, and another entity that later gets the same entity ID is not released. A list saved by an earlier version is still honored (its entity IDs are resolved via the registry) and is converted the next time you save the options.
+For a released room, the slider in the overview raises the target temporarily (from the current target up to +5 K, at most 30 °C, in steps of 0.5) for an explicit duration of 30 minutes to 3 hours. Releasing the slider or pressing Enter only opens a confirmation in the card; **only "Bestätigen" sends something**. The panel then shows "wird übernommen" until Controme reports the value or for at most 30 seconds. If a firmware reports the attributes of a running temporary value, the slider and its +5 K limit start from the permanent target, so a raise cannot be stacked, and the card shows e.g. "Danach: 21,0° um 17:30". The tested firmware does not report them, so the integration itself remembers a raise with a duration, also across a restart (attributes `raise_until` and `raise_previous_target`, not recorded). The card then shows the same display, the remaining time, ✕ to end the raise, the pencil to choose another duration and "Dauerhaft übernehmen". Each of these opens a confirmation first. The remaining time is **an estimate**: Controme treats the duration only as approximate. If Controme reports another value, the raise disappears from the card; if the planned end has passed and Controme still reports the value, the card says so. The integration never ends a raise on its own. The value is sent through the WebSocket command `controme/panel/set_temporary_temperature`, which checks on the server that the entity is a Controme climate entity, that its config entry is loaded and that it is on the list of exactly this entry, and only then calls `controme.set_temporary_temperature` for this one entity. Ending and keeping use `controme/panel/reset_temporary_temperature` and `controme/panel/keep_temporary_temperature` with the same checks; keeping sends the running value as the permanent target. The list stores entity registry IDs: a renamed entity stays on it, and another entity that later gets the same entity ID is not released. A list saved by an earlier version is still honored (its entity IDs are resolved via the registry) and is converted the next time you save the options.
 
 ### Weekly schedule
 The Controme API has no call for the heating programs of the system, so this integration has its own weekly schedule per room. For a released room the card shows **Zeitprogramm** and the next switching point, e.g. "Zeitprogramm: 18,0° ab 22:00". The button opens the editor: a switch "Zeitprogramm aktiv", the days Monday to Sunday, up to 12 switching points per day (time and temperature, 5-30 °C in steps of 0.5), and buttons to use the shown day for Mon-Fri, Sat-Sun or all days. Nothing is stored before **Speichern**; a week without switching points removes the schedule of the room.
@@ -141,7 +172,7 @@ The Controme API has no call for the heating programs of the system, so this int
 **What this list does not protect:** it **only** protects the write path of this panel. It does not protect against `climate.set_temperature`, the `controme.*` services, automations, the developer tools or other Home Assistant cards, and it is no user permission system. Every user can open the panel. Users with the permission to control an entity can change the released rooms; read-only users are refused by Home Assistant ("Unauthorized"), the panel shows this as an error, because it cannot tell these users apart beforehand.
 
 ### Left out on purpose
-Elements without data behind them do not exist in the panel: no "then" value (except the reported end of a temporary value, see below) or switching points of the Controme heating programs (the weekly schedule above is this integration's own), no day/night display, no weather, no scene buttons, no free setting of the permanent target temperature, no calendar, no heating system or mode pages.
+Elements without data behind them do not exist in the panel: no "then" value (except the reported end of a temporary value, see above) or switching points of the Controme heating programs (the weekly schedule above is this integration's own), no day/night display, no weather, no scene buttons, no free setting of the permanent target temperature, no calendar, no heating system or mode pages.
 
 ## Services
 
@@ -200,6 +231,88 @@ data:
   duration: 60
 ```
 
+## Examples
+
+Lower a room while its window is open and restore the target afterwards (replace the entities with yours):
+
+```yaml
+automation:
+  - alias: "Bathroom: lower heating while the window is open"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.bathroom_window
+        to: "on"
+        for: "00:02:00"
+    actions:
+      - action: scene.create
+        data:
+          scene_id: bathroom_before_window
+          snapshot_entities: climate.controme_bathroom
+      - action: climate.set_temperature
+        target:
+          entity_id: climate.controme_bathroom
+        data:
+          temperature: 16
+      - wait_for_trigger:
+          - trigger: state
+            entity_id: binary_sensor.bathroom_window
+            to: "off"
+      - action: scene.turn_on
+        target:
+          entity_id: scene.bathroom_before_window
+```
+
+Warm up the bathroom for an hour on weekday mornings, without changing its permanent target:
+
+```yaml
+automation:
+  - alias: "Bathroom: warm in the morning"
+    triggers:
+      - trigger: time
+        at: "05:30:00"
+    conditions:
+      - condition: time
+        weekday: [mon, tue, wed, thu, fri]
+    actions:
+      - action: controme.set_temporary_temperature
+        target:
+          entity_id: climate.controme_bathroom
+        data:
+          temperature: 23.5
+          duration: 60
+```
+
+Get a notification when a room sensor stopped transmitting:
+
+```yaml
+automation:
+  - alias: "Controme: sensor stopped transmitting"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.controme_transmission_problem
+        to: "on"
+        for: "00:30:00"
+    actions:
+      - action: notify.notify
+        data:
+          title: "Controme"
+          message: >-
+            {{ state_attr('binary_sensor.controme_transmission_problem', 'stale_sensors')
+               | map(attribute='sensor') | select | join(', ') }} stopped transmitting.
+```
+
+## Troubleshooting
+
+- **"Failed to connect" during setup:** open `http://<address>/get/json/v1/1/temps/` in a browser on the same network. It must show JSON with your floors. If not, check the address, that the server is reachable from Home Assistant (same network or routing, no VLAN block) and the house ID (try `2` in the URL).
+- **The search finds nothing:** it only scans the network Home Assistant itself is in (a /24). Enter the address manually for other networks.
+- **Setting a temperature fails with an authentication error:** the username or password is wrong or the Controme user may not change temperatures. Home Assistant asks for the credentials again; they are only checked by Controme when something is written, so setup cannot detect this.
+- **All rooms are unavailable:** the server did not answer the last update. Check that it is running and reachable; the entities come back by themselves.
+- **Valve or output sensors are missing:** they exist only for rooms that have outputs in `/outs/`. They are added with the next update after Controme reports them.
+- **A room that was deleted in Controme is still there:** it stays as an unavailable device so that nothing is lost by a short glitch. Delete it on the device page (menu -> Delete); this is only offered for rooms Controme no longer reports.
+- **Times of the transmission monitoring are off by hours:** the time zone of Home Assistant and of the Controme server differ, see "Time zone" above.
+- **The panel shows an old version after an update:** reload the page without the cache (Ctrl+F5), in the mobile app close and reopen it.
+- **Reporting a problem:** download the diagnostics (Settings -> Devices & Services -> Controme -> menu of the entry -> Download diagnostics) and attach them to the issue. They contain the room data as Controme reports it; the address, username and password are removed. For more detail enable debug logging on the same page.
+
 ## Supported Languages
 - English
 - German (Deutsch)
@@ -229,9 +342,13 @@ If you have any issues or feature requests, please:
 1. Check the [Issues](https://github.com/flame4ever/homeassistant-controme-integration/issues) page
 2. Create a new issue if your problem isn't already listed
 
+## Disclaimer
+
+This is an independent community project. It is not affiliated with, endorsed by or supported by Controme GmbH. "Controme" and the Controme logo are trademarks of their owner and are used only to identify the system this integration works with.
+
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+This project is licensed under the GNU General Public License v3.0 - see the [LICENSE](LICENSE) file for details.
 
 [releases-shield]: https://img.shields.io/github/release/flame4ever/homeassistant-controme-integration.svg
 [releases]: https://github.com/flame4ever/homeassistant-controme-integration/releases

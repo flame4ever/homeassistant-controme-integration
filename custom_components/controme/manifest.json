@@ -1,14 +1,25 @@
 {
   "domain": "controme",
   "name": "Controme",
-  "after_dependencies": ["panel_custom"],
-  "codeowners": ["@flame4ever"],
+  "codeowners": [
+    "@flame4ever"
+  ],
   "config_flow": true,
-  "dependencies": ["http", "websocket_api"],
+  "dependencies": [
+    "frontend",
+    "http",
+    "panel_custom",
+    "websocket_api"
+  ],
+  "dhcp": [
+    {
+      "hostname": "*contromeminiserver*"
+    }
+  ],
   "documentation": "https://github.com/flame4ever/homeassistant-controme-integration",
   "integration_type": "hub",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/flame4ever/homeassistant-controme-integration/issues",
   "requirements": [],
   "version": "2.4.0"
-} 
+}

@@ -7,6 +7,11 @@
 - **Own design** (panel): The panel takes colors and font from the Home Assistant theme, has one header with the views instead of its own sidebar, and a simpler room card (name, target, current temperature, opened: boost slider and schedule). The URL parts of the views are now `uebersicht`, `details` and `verlauf`; the old ones still open their view.
 - **Period of the Verlauf** (panel): A slider "Zeitraum" sets the played period to 3, 6, 12 or 24 hours or 2, 3, 5, 7 or 10 days; the choice is stored per browser. From 5 days on the view uses steps of an hour.
 - **All sensors enabled**: Valve position, output and further room sensors are no longer disabled by default. Existing ones that the integration had disabled are enabled at the next start if their room, output or sensor still exists (Home Assistant reloads the integration once afterwards); sensors disabled by the user stay disabled.
+- **Found in the network**: Home Assistant offers a Controme mini server it sees in the network (DHCP, host name containing `contromeminiserver`); if the server gets a new IP address, the address of its entry is updated.
+- **Reconfigure and reauthentication**: The address, username and password of an entry can be changed under "Reconfigure". If Controme refuses a change because of the credentials, Home Assistant asks for them again.
+- **New rooms without a reload**: Rooms, outputs and sensors that are added in Controme appear with the next update. The device of a room that Controme no longer reports can be deleted on its device page.
+- **Diagnostics**: "Download diagnostics" of the entry contains the configuration and the last data read from Controme, without the address, username and password.
+- **Controme logo** (panel): The header of the panel shows the Controme logo, a file of the integration itself.
 - **All rooms released** (panel): Without a choice in the options every room can be changed from the panel, also rooms added later. A list saved before stays as it is, also an empty one from saving the options without choosing rooms: select all rooms in the options to get the default. An empty list locks every room.
 - **Room names** (panel): The panel shows the room names from Controme; a device renamed in Home Assistant keeps its Controme name in the panel.
 - **Temporary raise from the panel**: For released rooms the slider raises the target temporarily (up to +5 K, at most 30 °C, 30 minutes to 3 hours). Releasing the slider only opens a confirmation, only "Bestätigen" sends.
@@ -19,13 +24,19 @@
 - **Climate attributes**: `floor_id`, `floor_index`, `floor_name`, `room_id`, `room_icon` (from `/rooms/`, at most every 10 minutes) and `outputs`, all excluded from the recorder.
 
 ### Notes
+- The password fields of the setup are masked, the setup step explains the two ways to find the system, and the errors of an update are translated.
+- The icons of the valve, output and hub sensors come from `icons.json` now, so the state attribute `icon` of the valve and output sensors is gone; their icon shown is the same. The hub sensors (last transmission, stale sensors, scenes) and the operation mode get an icon for the first time.
+- `frontend` and `panel_custom` are dependencies of the integration now (they were needed before, too).
+- The README named the MIT license by mistake; the project is and was under the GPL v3 (see `LICENSE`).
+- `quality_scale.yaml` documents where the integration stands against the Home Assistant quality scale.
 - The allowlist of the panel **only protects the write path of the panel**. It does not protect against `climate.set_temperature`, `controme.*` services, automations, the developer tools or other cards, and it is no user permission system.
 - Writing only happens through the new WebSocket command, which checks the registry entry, the loaded config entry, the allowlist and that the room is available on the server and then calls `controme.set_temporary_temperature` for exactly one entity. The allowlist stores entity registry IDs; read-only users get "Unauthorized".
 - Elements without data are left out: no values of the Controme heating programs, weather, scenes or calendar. On relay systems the outputs are only 0/1.
-- Purely additive: existing entity IDs, unique IDs and values are unchanged, the snapshot test of the IDs still passes.
+- Existing entity IDs, unique IDs and state values are unchanged, the snapshot test of the IDs still passes. The exceptions are named above: the state attribute `icon` of the valve and output sensors is gone, and sensors that were disabled by default are enabled.
 
 ### Under the Hood
-- Manifest: dependencies `http` and `websocket_api`, after_dependencies `panel_custom`. Version unchanged, cache busting via the hash of the panel file.
+- Manifest: dependencies `frontend`, `http`, `panel_custom` and `websocket_api`, DHCP matcher for the mini server. Cache busting of the panel via the hash of the panel file.
+- Tests with the Home Assistant test harness in `tests/ha` (`pytest`, 569 tests, 99 % line coverage, config flow 100 %), run by the workflow `tests.yml` together with the offline tests.
 - Offline tests: Python for the attributes, output sensors, write command and registration; `tests/frontend/panel.test.mjs` (`node --test`) for the panel logic; `tests/panel_preview.html` as an offline preview with a mock Home Assistant.
 
 ## 2.4.0 (2026-11-01)

@@ -349,6 +349,8 @@ _MODULES = [
     "homeassistant.helpers.event", "homeassistant.helpers.service",
     "homeassistant.helpers.restore_state", "homeassistant.helpers.storage",
     "homeassistant.helpers.entity_registry", "homeassistant.components.websocket_api",
+    "homeassistant.helpers.service_info", "homeassistant.helpers.service_info.dhcp",
+    "homeassistant.components.diagnostics",
     "homeassistant.components.frontend", "homeassistant.components.panel_custom",
     "homeassistant.components.http",
     "homeassistant.components", "homeassistant.components.climate",

@@ -51,6 +51,8 @@ from dataclasses import dataclass
 _LOGGER = logging.getLogger(__name__)
 # Sensors only read coordinator data, so updates need no limit
 PARALLEL_UPDATES = 0
+# Room keys that create a sensor when they are present
+_STRUCTURE_KEYS = frozenset(VALUE_MAP.values()) | {"temperatur", "solltemperatur"}
 
 @dataclass(frozen=True, kw_only=True)
 class ContromeSensorEntityDescription(SensorEntityDescription):
@@ -106,7 +108,6 @@ SENSOR_TYPES: tuple[ContromeSensorEntityDescription, ...] = (
     ContromeSensorEntityDescription(
         key=SENSOR_TYPE_VALVE,
         translation_key=SENSOR_TYPE_VALVE,
-        icon="mdi:valve",
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=PERCENTAGE,
     ),
@@ -114,7 +115,6 @@ SENSOR_TYPES: tuple[ContromeSensorEntityDescription, ...] = (
     ContromeSensorEntityDescription(
         key="output",
         translation_key="output",
-        icon="mdi:valve",
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=PERCENTAGE,
     ),
@@ -159,16 +159,29 @@ def enable_default_disabled_sensors(hass: HomeAssistant, entry: ContromeConfigEn
     return enabled
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ContromeConfigEntry, async_add_entities):
-    """Set up the Controme sensor platform."""
+def _sensor_structure(data) -> frozenset:
+    """Return what decides which sensors exist, to notice new rooms, outputs and sensors."""
+    structure = set()
+    for floor_id, room_id, room in iter_rooms(data):
+        ausgang = room.get("ausgang")
+        structure.add((
+            str(floor_id),
+            str(room_id),
+            tuple(sorted(key for key in room if isinstance(key, str) and key in _STRUCTURE_KEYS)),
+            tuple(sorted(str(key) for key in ausgang)) if isinstance(ausgang, dict) else (),
+            tuple(
+                (str(sensor.get("name")), str(sensor.get("beschreibung")), str(sensor.get("raumtemperatursensor")))
+                for sensor in room.get("sensoren") or [] if isinstance(sensor, dict)
+            ),
+        ))
+    return frozenset(structure)
+
+
+def _build_room_sensors(coordinator, entry: ContromeConfigEntry) -> list:
+    """Return a sensor for everything the current data reports for the rooms."""
     sensors = []
-    coordinator = entry.runtime_data
     data = coordinator.data
     house_id = entry.data[CONF_HAUS_ID]
-
-    if not data:
-        _LOGGER.error("No data received from coordinator")
-        return
 
     # Process all floors and rooms
     for floor_id, room_id, room in iter_rooms(data):
@@ -227,7 +240,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ContromeConfigEntry, asy
                     )
 
         # Process return temperature sensors
-        for sensor in room.get("sensoren", []):
+        for sensor in room.get("sensoren") or []:
+            # A malformed sensor list must not stop the setup of all sensors
+            if not isinstance(sensor, dict):
+                continue
             if is_return_sensor(sensor.get("beschreibung")):
                 _LOGGER.debug("Adding return sensor %s for room %s", 
                             sensor.get("name"), room_name)
@@ -262,16 +278,54 @@ async def async_setup_entry(hass: HomeAssistant, entry: ContromeConfigEntry, asy
                 )
             )
 
-    # Transmission monitoring on the hub device
-    sensors.append(ContromeLastTransmissionSensor(coordinator, entry))
-    sensors.append(ContromeStaleSensorsSensor(coordinator, entry))
-    # Scene list on the hub device, to find scene IDs for controme.activate_scene
-    sensors.append(ContromeScenesSensor(coordinator, entry))
+    return sensors
 
-    _LOGGER.debug("Created %d sensors in total", len(sensors))
-    # Before the entities are added, so that they start enabled in this very setup
-    enable_default_disabled_sensors(hass, entry, {sensor._attr_unique_id for sensor in sensors})
-    async_add_entities(sensors)
+
+async def async_setup_entry(hass: HomeAssistant, entry: ContromeConfigEntry, async_add_entities):
+    """Set up the Controme sensor platform, later rooms, outputs and sensors are added too."""
+    coordinator = entry.runtime_data
+
+    if not coordinator.data:
+        # The sensors are created as soon as Controme reports rooms
+        _LOGGER.error("No data received from coordinator")
+
+    known: set[str] = set()
+    structure = None
+
+    @callback
+    def _async_add_new_sensors() -> None:
+        """Add the sensors that are not there yet, only when the reported structure changed."""
+        nonlocal structure
+        if not coordinator.data:
+            return
+        current = _sensor_structure(coordinator.data)
+        if current == structure:
+            return
+        structure = current
+        registry = er.async_get(hass)
+        # A sensor whose device was deleted is no longer registered and is created again
+        sensors = [
+            sensor for sensor in _build_room_sensors(coordinator, entry)
+            if sensor._attr_unique_id not in known
+            or registry.async_get_entity_id("sensor", DOMAIN, sensor._attr_unique_id) is None
+        ]
+        if not known:
+            # Transmission monitoring on the hub device
+            sensors.append(ContromeLastTransmissionSensor(coordinator, entry))
+            sensors.append(ContromeStaleSensorsSensor(coordinator, entry))
+            # Scene list on the hub device, to find scene IDs for controme.activate_scene
+            sensors.append(ContromeScenesSensor(coordinator, entry))
+        if not sensors:
+            return
+        _LOGGER.debug("Adding %d sensors", len(sensors))
+        unique_ids = {sensor._attr_unique_id for sensor in sensors}
+        known.update(unique_ids)
+        # Before the entities are added, so that they start enabled in this very setup
+        enable_default_disabled_sensors(hass, entry, unique_ids)
+        async_add_entities(sensors)
+
+    _async_add_new_sensors()
+    entry.async_on_unload(coordinator.async_add_listener(_async_add_new_sensors))
 
 class ContromeSensor(CoordinatorEntity, SensorEntity):
     """Representation of a Controme Sensor."""
@@ -326,8 +380,8 @@ class ContromeSensor(CoordinatorEntity, SensorEntity):
         if sensor_type.startswith("return_"):
             sensor_name = sensor_type[len("return_"):]
             description = next(
-                (sensor.get("beschreibung") for sensor in room_data.get("sensoren", [])
-                 if sensor.get("name") == sensor_name),
+                (sensor.get("beschreibung") for sensor in room_data.get("sensoren") or []
+                 if isinstance(sensor, dict) and sensor.get("name") == sensor_name),
                 None,
             )
             self._attr_translation_placeholders = {"sensor": description or sensor_name}
@@ -400,9 +454,9 @@ class ContromeSensor(CoordinatorEntity, SensorEntity):
     def _update_from_data(self, room_data):
         """Update sensor state from room data."""
         if self._sensor_type.startswith("return_"):
-            for sensor in room_data.get("sensoren", []):
+            for sensor in room_data.get("sensoren") or []:
                 sensor_id = "_".join(self._sensor_type.split("_")[1:])
-                if sensor.get("name") == sensor_id:
+                if isinstance(sensor, dict) and sensor.get("name") == sensor_id:
                     value = to_float(sensor.get("wert"))
                     # Non-numeric values like "kein Sensor vorhanden" mark the sensor unavailable
                     self._attr_native_value = value

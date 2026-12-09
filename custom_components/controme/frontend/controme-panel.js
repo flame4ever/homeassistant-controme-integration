@@ -6,6 +6,8 @@
 // config entry.
 
 const STORAGE_PERIOD = "controme-panel-period";
+// The logo lies next to this file, so no request leaves Home Assistant
+const LOGO_URL = new URL("logo.png", import.meta.url).href;
 const VIEW_ROOMS = "rooms";
 const VIEW_PRO = "pro";
 const VIEW_TIMELAPSE = "timelapse";
@@ -1008,7 +1010,7 @@ a { color: inherit; text-decoration: none; }
   border-bottom: 1px solid var(--line);
 }
 .menu-button { display: none; flex: 0 0 44px; width: 44px; height: 44px; padding: 10px; color: var(--text-2); }
-.topbar-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 20px; font-weight: 500; color: var(--text); }
+.topbar-logo { flex: 0 0 auto; width: auto; height: 24px; margin-right: 12px; }
 .spacer { flex: 1 1 auto; }
 .tabs { display: flex; flex: 0 0 auto; align-self: stretch; gap: 4px; margin-left: 16px; }
 .tab {
@@ -1936,7 +1938,7 @@ export class ContromePanel extends Base {
       <div class="column">
         <header class="topbar">
           <button type="button" class="menu-button" data-action="toggle-menu" aria-label="${escapeHtml(texts.menu)}">${icon("menu")}</button>
-          <span class="topbar-title">${escapeHtml(texts.title)}</span>
+          <img class="topbar-logo" src="${escapeHtml(LOGO_URL)}" alt="Controme" width="127" height="24">
           <nav class="tabs" aria-label="${escapeHtml(texts.title)}">${tabs}</nav>
           <span class="spacer"></span>
           ${user?.is_admin ? `<a class="top-link" href="${CONFIG_PATH}" data-action="open-config" aria-label="${escapeHtml(texts.config)}" title="${escapeHtml(texts.config)}">${icon("cog")}</a>` : ""}

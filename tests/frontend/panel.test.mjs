@@ -207,7 +207,7 @@ test("the write commands of the panel; no decorative chevrons", () => {
   assert.ok(source.includes(".confirm-actions .confirm-no::after { inset: -5px 0; }"));
   assert.ok(source.includes('closest(".confirm").scrollIntoView({ block: "nearest" })'));
   const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
-  assert.ok(readme.includes("or outputs are added later"));
+  assert.ok(readme.includes("also later without a reload"));
 });
 
 function panelForKeys(states) {
@@ -304,6 +304,10 @@ test("layout: height without the safe area, touch areas on phones", () => {
     assert.ok(touch.includes(selector), selector);
   }
   assert.ok(touch.includes("max-width: 869px"));
+  // The logo is a file of the integration itself, never an address outside Home Assistant
+  assert.ok(source.includes('const LOGO_URL = new URL("logo.png", import.meta.url).href;'));
+  assert.ok(source.includes('<img class="topbar-logo" src="${escapeHtml(LOGO_URL)}" alt="Controme"'));
+  assert.ok(!/https?:\/\/(?!www\.w3\.org)/.test(source.replace(/\/\/.*$/gm, "")), "no external address in the panel");
   // One view for everybody: no switch between a simple and an advanced mode, cards start open
   assert.ok(!source.includes("mode-toggle") && !source.includes('data-action="mode"'));
   assert.ok(source.includes("const views = [VIEW_ROOMS, VIEW_PRO, VIEW_TIMELAPSE];"));

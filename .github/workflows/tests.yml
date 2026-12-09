@@ -1,0 +1,40 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  pytest:
+    name: Home Assistant tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install the test requirements
+        run: pip install -r requirements_test.txt
+      - name: Tests with the Home Assistant test harness
+        run: pytest --cov=custom_components.controme --cov-report=term-missing --cov-fail-under=95
+      - name: Script tests with stubs
+        run: |
+          python tests/test_read_features.py
+          python tests/test_write_actions.py
+          python tests/test_transmission.py
+
+  frontend:
+    name: Panel tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - run: node --test tests/frontend/panel.test.mjs

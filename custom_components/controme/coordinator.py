@@ -42,7 +42,8 @@ class ContromeDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             name=DOMAIN,
             update_interval=timedelta(seconds=60),
         )
-        self._base_url = base_url
+        # Entries of early versions may hold a trailing slash
+        self._base_url = base_url.rstrip('/')
         self._house_id = house_id
         # Device registry ID of the Controme hub, set in async_setup_entry
         self.hub_device_id: str | None = None
@@ -64,9 +65,20 @@ class ContromeDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             start_time = self.hass.loop.time()
             async with session.get(endpoint, timeout=REQUEST_TIMEOUT) as response:
                 if response.status != 200:
-                    raise UpdateFailed(f"Error fetching data: {response.status}")
+                    raise UpdateFailed(
+                        translation_domain=DOMAIN,
+                        translation_key="update_failed",
+                        translation_placeholders={"error": f"HTTP {response.status}"},
+                    )
                 data = await response.json(content_type=None)
-                
+            if not isinstance(data, list):
+                # Rooms are read from a list of floors, anything else is not Controme room data
+                raise UpdateFailed(
+                    translation_domain=DOMAIN,
+                    translation_key="update_failed",
+                    translation_placeholders={"error": "no list of floors"},
+                )
+
             fetch_time = self.hass.loop.time() - start_time
             _LOGGER.debug("Finished fetching controme data in %.3f seconds (success: True)", fetch_time)
             
@@ -84,7 +96,11 @@ class ContromeDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             
         except (ClientError, TimeoutError, ValueError) as err:
             # UpdateFailed is logged by the coordinator itself, so no extra error log here
-            raise UpdateFailed(f"Error communicating with API: {err}") from err
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="update_failed",
+                translation_placeholders={"error": str(err) or type(err).__name__},
+            ) from err
 
         await self._async_add_outputs(session, data)
         await self._async_update_scenes()

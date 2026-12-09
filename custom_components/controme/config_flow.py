@@ -1,6 +1,10 @@
 """Config flow for Controme integration."""
+import ipaddress
 import logging
+import socket
+from collections.abc import Mapping
 from typing import Any, Optional
+from urllib.parse import urlsplit, urlunsplit
 import voluptuous as vol
 import aiohttp
 from homeassistant import config_entries
@@ -8,6 +12,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigFlowResult
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.selector import (
     EntitySelector,
     EntitySelectorConfig,
@@ -17,7 +22,11 @@ from homeassistant.helpers.selector import (
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
 )
+from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 from .const import (
     DOMAIN,
     CONF_API_URL,
@@ -31,7 +40,7 @@ from .const import (
     MAX_STALE_THRESHOLD,
 )
 from .entity import stale_threshold_minutes
-from .helpers import scan_network
+from .helpers import scan_network, test_controme_host
 
 _LOGGER = logging.getLogger(__name__)
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=10)
@@ -47,10 +56,15 @@ STEP_INIT_DATA_SCHEMA = vol.Schema({
     ),
 })
 
+# The password is shown masked
+PASSWORD_SELECTOR = TextSelector(
+    TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="current-password")
+)
+
 # Schema for credential entry of a single discovered system
 STEP_CREDENTIALS_DATA_SCHEMA = vol.Schema({
     vol.Required(CONF_USER): str,
-    vol.Required(CONF_PASSWORD): str,
+    vol.Required(CONF_PASSWORD): PASSWORD_SELECTOR,
     vol.Required(CONF_HAUS_ID, default=DEFAULT_HAUS_ID): str,
 })
 
@@ -58,9 +72,43 @@ STEP_CREDENTIALS_DATA_SCHEMA = vol.Schema({
 STEP_USER_DATA_SCHEMA = vol.Schema({
     vol.Required(CONF_API_URL): str,
     vol.Required(CONF_USER): str,
-    vol.Required(CONF_PASSWORD): str,
+    vol.Required(CONF_PASSWORD): PASSWORD_SELECTOR,
     vol.Required(CONF_HAUS_ID, default=DEFAULT_HAUS_ID): str,
 })
+
+# New credentials for an existing entry
+STEP_REAUTH_DATA_SCHEMA = vol.Schema({
+    vol.Required(CONF_USER): str,
+    vol.Required(CONF_PASSWORD): PASSWORD_SELECTOR,
+})
+
+# New address and credentials for an existing entry, the house ID is part of all entity IDs
+STEP_RECONFIGURE_DATA_SCHEMA = vol.Schema({
+    vol.Required(CONF_API_URL): str,
+    vol.Required(CONF_USER): str,
+    vol.Required(CONF_PASSWORD): PASSWORD_SELECTOR,
+})
+
+def normalize_base_url(value: str) -> str:
+    """Return the base URL with a scheme (http:// if missing) and without a trailing slash."""
+    base_url = value.strip()
+    if not base_url.startswith(("http://", "https://")):
+        base_url = f"http://{base_url}"
+    return base_url.rstrip('/')
+
+def replace_host(base_url: str, host: str) -> str:
+    """Return the base URL with another host, keeping the scheme, the port and the path."""
+    parts = urlsplit(base_url)
+    netloc = f"{host}:{parts.port}" if parts.port else host
+    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+
+def is_ip_address(host: str) -> bool:
+    """Return True if the host is an IP address and not a name."""
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
 
 def normalize_haus_id(value: Any) -> Optional[str]:
     """Return the house ID without leading zeros ("01" -> "1"), or None if it is not only digits."""
@@ -160,7 +208,7 @@ class ContromeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         for system in self._discovered_systems
                     }),
                     vol.Required(CONF_USER): str,
-                    vol.Required(CONF_PASSWORD): str,
+                    vol.Required(CONF_PASSWORD): PASSWORD_SELECTOR,
                     vol.Required(CONF_HAUS_ID, default=DEFAULT_HAUS_ID): str,
                 }),
                 errors=errors
@@ -212,55 +260,175 @@ class ContromeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Process the user input of the given step and show it again on errors."""
         errors = {}
-        
-        base_url = user_input[CONF_API_URL].strip()
-        if not base_url.startswith(("http://", "https://")):
-            base_url = f"http://{base_url}"
-        base_url = base_url.rstrip('/')
+
+        base_url = normalize_base_url(user_input[CONF_API_URL])
         haus_id = normalize_haus_id(user_input.get(CONF_HAUS_ID, DEFAULT_HAUS_ID))
         if haus_id is None:
             # Only digits are allowed, show the calling step again
             return self._show_step_form(step_id, {CONF_HAUS_ID: "invalid_haus_id"})
 
         # Prevent setting up the same house of a Controme system twice
-        for entry in self._async_current_entries():
-            stored_haus_id = str(entry.data.get(CONF_HAUS_ID, DEFAULT_HAUS_ID))
-            if (
-                entry.data.get(CONF_API_URL, "").rstrip('/').lower() == base_url.lower()
-                and (normalize_haus_id(stored_haus_id) or stored_haus_id) == haus_id
-            ):
-                return self.async_abort(reason="already_configured")
+        self._async_abort_entries_match({CONF_API_URL: base_url, CONF_HAUS_ID: haus_id})
+        # Entries of earlier versions may differ in case, a trailing slash or leading zeros
+        if any(self._is_same_system(entry, base_url, haus_id) for entry in self._async_current_entries()):
+            return self.async_abort(reason="already_configured")
 
-        try:
-            # Test connection with the provided data. The read API does not require
-            # authentication, so this only verifies that the system is reachable.
-            session = async_get_clientsession(self.hass)
-            url = f"{base_url}/get/json/v1/{haus_id}/temps/"
-
-            async with session.get(url, timeout=REQUEST_TIMEOUT) as response:
-                if response.status != 200:
-                    errors["base"] = "cannot_connect"
-                else:
-                    data = await response.json(content_type=None)
-                    if not isinstance(data, list):
-                        errors["base"] = "cannot_connect"
-                    else:
-                        # Create config entry
-                        return self.async_create_entry(
-                            title=f"Controme ({user_input[CONF_API_URL]})",
-                            data={
-                                CONF_API_URL: base_url,
-                                CONF_USER: user_input[CONF_USER],
-                                CONF_PASSWORD: user_input[CONF_PASSWORD],
-                                CONF_HAUS_ID: haus_id
-                            }
-                        )
-        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-            _LOGGER.error("Error testing connection: %s", err)
-            errors["base"] = "cannot_connect"
+        # The read API does not require authentication, so this only verifies that the
+        # system is reachable. The credentials can only be checked by writing.
+        if await self._async_can_connect(base_url, haus_id):
+            return self.async_create_entry(
+                title=f"Controme ({user_input[CONF_API_URL]})",
+                data={
+                    CONF_API_URL: base_url,
+                    CONF_USER: user_input[CONF_USER],
+                    CONF_PASSWORD: user_input[CONF_PASSWORD],
+                    CONF_HAUS_ID: haus_id
+                }
+            )
+        errors["base"] = "cannot_connect"
 
         # Show the calling step again with the errors
         return self._show_step_form(step_id, errors)
+
+    @staticmethod
+    def _is_same_system(entry: ConfigEntry, base_url: str, haus_id: str) -> bool:
+        """Return True if the entry is this house of this Controme system."""
+        stored_haus_id = str(entry.data.get(CONF_HAUS_ID, DEFAULT_HAUS_ID))
+        return (
+            entry.data.get(CONF_API_URL, "").rstrip('/').lower() == base_url.lower()
+            and (normalize_haus_id(stored_haus_id) or stored_haus_id) == haus_id
+        )
+
+    async def _async_can_connect(self, base_url: str, haus_id: str) -> bool:
+        """Return True if the read API of this house answers with a list of floors."""
+        session = async_get_clientsession(self.hass)
+        url = f"{base_url}/get/json/v1/{haus_id}/temps/"
+        try:
+            async with session.get(url, timeout=REQUEST_TIMEOUT) as response:
+                if response.status != 200:
+                    return False
+                return isinstance(await response.json(content_type=None), list)
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            _LOGGER.error("Error testing connection: %s", err)
+            return False
+
+    async def async_step_dhcp(self, discovery_info: DhcpServiceInfo) -> ConfigFlowResult:
+        """Handle a Controme mini server that Home Assistant saw in the network.
+
+        A system that is already set up is not offered again; if it has a new address,
+        the address of its entry is updated. The unique ID is the hardware address.
+        """
+        host = discovery_info.ip
+        mac = format_mac(discovery_info.macaddress)
+        entries = self._async_current_entries()
+        await self.async_set_unique_id(mac)
+        known = next((entry for entry in entries if entry.unique_id == mac), None)
+        if known is not None:
+            # An ignored discovery has no data. An entry set up by name keeps its name
+            known_host = urlsplit(known.data.get(CONF_API_URL, "")).hostname
+            if known_host and is_ip_address(known_host):
+                self._abort_if_unique_id_configured(
+                    updates={CONF_API_URL: replace_host(known.data[CONF_API_URL], host)}
+                )
+            self._abort_if_unique_id_configured()
+
+        # Entries set up by hand have no unique ID yet, they are found by their address
+        same_address = []
+        same_name = False
+        for entry in entries:
+            entry_host = (urlsplit(entry.data.get(CONF_API_URL, "")).hostname or "").lower()
+            if not entry_host:
+                continue
+            if entry_host == host:
+                same_address.append(entry)
+            elif not is_ip_address(entry_host) and (
+                entry_host.split(".")[0] == discovery_info.hostname.lower()
+                or await self._async_resolves_to(entry_host, host)
+            ):
+                same_name = True
+        if same_address or same_name:
+            # Only an entry set up with this very address takes the hardware address, and with
+            # several houses on one system only one entry can carry it
+            if len(same_address) == 1 and not same_name and same_address[0].unique_id is None:
+                self.hass.config_entries.async_update_entry(same_address[0], unique_id=mac)
+            return self.async_abort(reason="already_configured")
+
+        # The login page tells a Controme system apart, whatever its house ID is
+        if await test_controme_host(async_get_clientsession(self.hass), host) is None:
+            return self.async_abort(reason="cannot_connect")
+        self._discovered_systems = [{"url": host, "title": f"Controme ({host})"}]
+        self.context["title_placeholders"] = {"name": f"Controme ({host})"}
+        return self._show_step_form("credentials")
+
+    async def _async_resolves_to(self, name: str, address: str) -> bool:
+        """Return True if the host name resolves to this address."""
+        try:
+            return await self.hass.async_add_executor_job(socket.gethostbyname, name) == address
+        except OSError:
+            return False
+
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
+        """Ask for new credentials after Controme refused a write."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(self, user_input: Optional[dict[str, Any]] = None) -> ConfigFlowResult:
+        """Store new credentials, they can only be checked with the next write."""
+        entry = self._get_reauth_entry()
+        errors = {}
+        if user_input is not None:
+            if await self._async_can_connect(entry.data[CONF_API_URL], entry.data[CONF_HAUS_ID]):
+                return self.async_update_reload_and_abort(
+                    entry,
+                    data_updates={
+                        CONF_USER: user_input[CONF_USER],
+                        CONF_PASSWORD: user_input[CONF_PASSWORD],
+                    },
+                )
+            errors["base"] = "cannot_connect"
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=self.add_suggested_values_to_schema(
+                STEP_REAUTH_DATA_SCHEMA, {CONF_USER: (user_input or entry.data).get(CONF_USER)}
+            ),
+            description_placeholders={"system": entry.title},
+            errors=errors,
+        )
+
+    async def async_step_reconfigure(self, user_input: Optional[dict[str, Any]] = None) -> ConfigFlowResult:
+        """Change the address or the credentials of an existing entry."""
+        entry = self._get_reconfigure_entry()
+        errors = {}
+        if user_input is not None:
+            base_url = normalize_base_url(user_input[CONF_API_URL])
+            haus_id = entry.data[CONF_HAUS_ID]
+            same_house = normalize_haus_id(haus_id) or haus_id
+            if any(
+                other.entry_id != entry.entry_id and self._is_same_system(other, base_url, same_house)
+                for other in self._async_current_entries()
+            ):
+                return self.async_abort(reason="already_configured")
+            if await self._async_can_connect(base_url, haus_id):
+                moved = urlsplit(base_url).hostname != urlsplit(entry.data[CONF_API_URL]).hostname
+                return self.async_update_reload_and_abort(
+                    entry,
+                    # Another host may be another server: its hardware address is learned again
+                    unique_id=None if moved else entry.unique_id,
+                    data_updates={
+                        CONF_API_URL: base_url,
+                        CONF_USER: user_input[CONF_USER],
+                        CONF_PASSWORD: user_input[CONF_PASSWORD],
+                    },
+                )
+            errors["base"] = "cannot_connect"
+        suggested = user_input or entry.data
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=self.add_suggested_values_to_schema(
+                STEP_RECONFIGURE_DATA_SCHEMA,
+                {CONF_API_URL: suggested.get(CONF_API_URL), CONF_USER: suggested.get(CONF_USER)},
+            ),
+            errors=errors,
+        )
 
     async def async_step_select_system(self, user_input: Optional[dict[str, Any]] = None) -> ConfigFlowResult:
         """Handle system selection step."""
@@ -269,8 +437,8 @@ class ContromeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         return self._show_step_form("select_system")
 
-class ContromeOptionsFlow(config_entries.OptionsFlow):
-    """Handle the Controme options (stale sensor threshold, panel allowlist)."""
+class ContromeOptionsFlow(config_entries.OptionsFlowWithReload):
+    """Handle the Controme options (stale sensor threshold, panel allowlist), saving reloads."""
 
     async def async_step_init(self, user_input: Optional[dict[str, Any]] = None) -> ConfigFlowResult:
         """Manage the stale sensor threshold and the rooms the panel may write to."""

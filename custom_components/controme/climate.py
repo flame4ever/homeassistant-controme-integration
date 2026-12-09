@@ -17,6 +17,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import service
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_call_later
@@ -26,6 +27,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
 
 from .api import (
+    ContromeAuthError,
     async_get_json,
     async_post,
     room_write_url,
@@ -101,36 +103,49 @@ def temporary_mode(value: Any) -> bool:
     return bool(value)
 
 async def async_setup_entry(hass: HomeAssistant, entry: ContromeConfigEntry, async_add_entities):
-    """Set up the Controme climate platform."""
-    climate_devices = []
+    """Set up the Controme climate platform, rooms that Controme reports later are added too."""
     coordinator = entry.runtime_data
-    data = coordinator.data
     house_id = entry.data[CONF_HAUS_ID]
+    known: set[str] = set()
 
-    # Process all floors and rooms
-    for floor_id, room_id, room in iter_rooms(data):
-        room_name = room.get("name") or f"Room {room_id}"
-        room["floor_id"] = floor_id
-        room["room_id"] = room_id
+    @callback
+    def _async_add_new_rooms() -> None:
+        """Add a climate entity for every room that has none yet."""
+        climate_devices = []
+        registry = er.async_get(hass)
+        # Process all floors and rooms
+        for floor_id, room_id, room in iter_rooms(coordinator.data):
+            unique_id = f"{house_id}_{floor_id}_{room_id}_climate"
+            # A room whose device was deleted is no longer registered and is created again
+            if unique_id in known and registry.async_get_entity_id("climate", DOMAIN, unique_id) is not None:
+                continue
+            known.add(unique_id)
+            room_name = room.get("name") or f"Room {room_id}"
+            room["floor_id"] = floor_id
+            room["room_id"] = room_id
 
-        device_info = DeviceInfo(
-            identifiers={(DOMAIN, f"{house_id}_{floor_id}_{room_id}")},
-            name=room_name,
-            manufacturer="Controme",
-            model="Room",
-            via_device_id=coordinator.hub_device_id,
-        )
-
-        climate_devices.append(
-            ContromeClimate(
-                coordinator,
-                entry,
-                room,
-                device_info,
+            device_info = DeviceInfo(
+                identifiers={(DOMAIN, f"{house_id}_{floor_id}_{room_id}")},
+                name=room_name,
+                manufacturer="Controme",
+                model="Room",
+                via_device_id=coordinator.hub_device_id,
             )
-        )
 
-    async_add_entities(climate_devices)
+            climate_devices.append(
+                ContromeClimate(
+                    coordinator,
+                    entry,
+                    room,
+                    device_info,
+                )
+            )
+
+        if climate_devices:
+            async_add_entities(climate_devices)
+
+    _async_add_new_rooms()
+    entry.async_on_unload(coordinator.async_add_listener(_async_add_new_rooms))
 
 class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
     """Representation of a Controme Climate device."""
@@ -384,7 +399,14 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
 
     async def _async_write(self, endpoint: str, data: dict[str, Any]) -> str:
         """Send a write request for this room via the central API helper."""
-        return await async_post(self.hass, self._base_url, endpoint, data, self._user, self._password)
+        try:
+            return await async_post(self.hass, self._base_url, endpoint, data, self._user, self._password)
+        except ContromeAuthError:
+            # The credentials are only checked when writing: ask for new ones
+            entry = self.hass.config_entries.async_get_entry(self._entry_id)
+            if entry is not None:
+                entry.async_start_reauth(self.hass)
+            raise
 
     def _check_real_room(self) -> None:
         """Raise ServiceValidationError for floors without rooms and rooms without ID."""

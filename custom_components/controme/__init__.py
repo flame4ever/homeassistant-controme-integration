@@ -8,7 +8,7 @@ from homeassistant.helpers import device_registry as dr
 from .coordinator import ContromeConfigEntry, ContromeDataUpdateCoordinator
 from .api import SHORT_REQUEST_TIMEOUT, async_get_json, info_read_url
 from .const import DOMAIN, CONF_HAUS_ID, CONF_API_URL
-from .helpers import hub_versions
+from .helpers import hub_versions, iter_rooms
 from .panel import async_remove_panel, async_setup_panel
 from .schedule import ScheduleManager
 from .services import async_setup_services
@@ -62,9 +62,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ContromeConfigEntry) -> 
     coordinator.schedule_manager = schedules
     entry.async_on_unload(schedules.async_stop)
 
-    # Reload the entry when the options (stale sensor threshold) change
-    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
-
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await async_setup_panel(hass)
     schedules.async_start()
@@ -82,9 +79,25 @@ async def async_get_hub_versions(hass: HomeAssistant, base_url: str, house_id: s
         _LOGGER.debug("Controme /info/ reports no software or hardware version")
     return versions
 
-async def _async_update_listener(hass: HomeAssistant, entry: ContromeConfigEntry) -> None:
-    """Reload the config entry after its options were changed."""
-    await hass.config_entries.async_reload(entry.entry_id)
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ContromeConfigEntry, device: dr.DeviceEntry
+) -> bool:
+    """Allow deleting the device of a room that Controme no longer reports.
+
+    The hub and the rooms of the last update cannot be deleted. Devices are not removed
+    automatically: a room missing from one answer would lose its settings in Home Assistant.
+    """
+    # Without the last data of Controme nothing can be told apart
+    if entry.state is not ConfigEntryState.LOADED:
+        return False
+    house_id = entry.data[CONF_HAUS_ID]
+    present = {house_id} | {
+        f"{house_id}_{floor_id}_{room_id}"
+        for floor_id, room_id, _room in iter_rooms(entry.runtime_data.data)
+    }
+    return not any(
+        domain == DOMAIN and identifier in present for domain, identifier in device.identifiers
+    )
 
 async def async_unload_entry(hass: HomeAssistant, entry: ContromeConfigEntry) -> bool:
     """Unload a config entry, the panel goes away with the last one."""

@@ -1,11 +1,15 @@
 {
     "config": {
+        "flow_title": "{name}",
         "step": {
             "user": {
                 "title": "Controme Setup",
                 "description": "Choose how your Controme system should be found.",
                 "data": {
                     "discovery_method": "Setup method"
+                },
+                "data_description": {
+                    "discovery_method": "Automatic search scans the local network of Home Assistant for a Controme system. Choose manual entry if you know the address or the system is in another network."
                 }
             },
             "manual_entry": {
@@ -53,6 +57,32 @@
                     "password": "Password of this Controme user. The credentials are only checked when something is written (e.g. a temperature is set), not during setup.",
                     "haus_id": "House ID of the Controme system (usually 1)."
                 }
+            },
+            "reauth_confirm": {
+                "title": "Controme credentials",
+                "description": "Controme refused the last change of {system}. Enter the username and password again. They cannot be checked here: Controme only checks them when something is written.",
+                "data": {
+                    "user": "Username",
+                    "password": "Password"
+                },
+                "data_description": {
+                    "user": "Username of a Controme user that may change temperatures.",
+                    "password": "Password of this Controme user."
+                }
+            },
+            "reconfigure": {
+                "title": "Change the Controme connection",
+                "description": "Change the address or the credentials of this Controme system. The house ID cannot be changed, because it is part of all entities; remove and add the integration for another house.",
+                "data": {
+                    "api_url": "API URL",
+                    "user": "Username",
+                    "password": "Password"
+                },
+                "data_description": {
+                    "api_url": "Address of the Controme system, e.g. http://192.168.1.100 (http:// is added if missing).",
+                    "user": "Username of a Controme user that may change temperatures.",
+                    "password": "Password of this Controme user. It is only checked when something is written."
+                }
             }
         },
         "error": {
@@ -61,7 +91,11 @@
             "no_systems_found": "No Controme system was found automatically. Please enter the details manually."
         },
         "abort": {
-            "already_configured": "Device is already configured"
+            "already_configured": "Device is already configured",
+            "reauth_successful": "The credentials were saved.",
+            "reconfigure_successful": "The connection was changed.",
+            "cannot_connect": "The Controme system does not answer.",
+            "already_in_progress": "The setup of this Controme system is already in progress."
         }
     },
     "options": {
@@ -224,6 +258,9 @@
         },
         "temporary_reset_unavailable": {
             "message": "The temporary temperature of room ID {room_id} cannot be reset, because neither Controme reports a permanent target temperature nor a raise is remembered. Nothing was sent; set the temperature normally instead."
+        },
+        "update_failed": {
+            "message": "The Controme system could not be read ({error})."
         }
     }
 }

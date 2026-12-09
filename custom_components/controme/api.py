@@ -26,6 +26,10 @@ SCENE_WRITE_PATH = re.compile(r"^/set/json/v1/[0-9]+/temperaturszenen/([0-9]+)/$
 NUMERIC_ID = re.compile(r"^[0-9]+$")
 
 
+class ContromeAuthError(HomeAssistantError):
+    """Controme refused the credentials of a write."""
+
+
 def room_write_url(base_url: str, house_id: Any, kind: str, room_id: Any) -> str:
     """Return the write URL of a room ("soll" or "ziel")."""
     return f"{base_url.rstrip('/')}/set/json/v1/{house_id}/{kind}/{room_id}/"
@@ -134,7 +138,7 @@ async def async_post(
     _LOGGER.debug("Controme write response: status=%s, Response=%s",
                   status, response_text[:MAX_LOGGED_RESPONSE])
     if status in (401, 403):
-        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="auth_failed")
+        raise ContromeAuthError(translation_domain=DOMAIN, translation_key="auth_failed")
     if status != 200:
         raise HomeAssistantError(
             translation_domain=DOMAIN,

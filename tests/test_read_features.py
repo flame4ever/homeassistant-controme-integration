@@ -36,12 +36,23 @@ class FakeCoordinator:
         self.refreshes = 0
         self.scenes = None
         self.room_icons = {}
+        self.listeners = []
 
     async def async_request_refresh(self):
         self.refreshes += 1
 
     def invalidate_scenes(self):
         pass
+
+    def async_add_listener(self, listener):
+        self.listeners.append(listener)
+        return lambda: self.listeners.remove(listener)
+
+    def push(self, data):
+        """New data from Controme, like a coordinator update."""
+        self.data = data
+        for listener in list(self.listeners):
+            listener()
 
 
 class FakeEntityRegistry:
@@ -82,7 +93,8 @@ install_entity_registry()
 def make_entry():
     return type("Entry", (), {"data": {"api_url": BASE, "haus_id": "1", "user": "u",
                                        "password": "p"}, "options": {},
-                              "entry_id": "entry1"})()
+                              "entry_id": "entry1",
+                              "async_on_unload": lambda self, unsubscribe: None})()
 
 
 class LogCapture(logging.Handler):
@@ -295,7 +307,10 @@ def test_valve_entity():
     description = entity.entity_description
     assert description.native_unit_of_measurement == "%"
     assert description.state_class == "MEASUREMENT"
-    assert description.icon == "mdi:valve"
+    # The icon comes from icons.json
+    icons = json.loads((ha_stubs.ROOT / "custom_components" / "controme" / "icons.json").read_text(encoding="utf-8"))
+    assert description.icon is None and icons["entity"]["sensor"]["valve"]["default"] == "mdi:valve"
+    assert icons["entity"]["sensor"]["output"]["default"] == "mdi:valve"
     assert description.entity_registry_enabled_default is True
     assert sensor.ContromeSensor._unrecorded_attributes == frozenset({"outputs", "last_transmission"})
     # /outs/ failed: no "ausgang" in the new data, so the sensor is unavailable
@@ -787,8 +802,9 @@ def test_manifest_dependencies_and_version():
     manifest = json.loads((ha_stubs.ROOT / "custom_components" / "controme" / "manifest.json")
                           .read_text(encoding="utf-8"))
     assert manifest["version"] == "2.4.0"
-    assert manifest["dependencies"] == ["http", "websocket_api"]
-    assert manifest["after_dependencies"] == ["panel_custom"]
+    # The panel needs all four, so none of them is only an after_dependency
+    assert manifest["dependencies"] == ["frontend", "http", "panel_custom", "websocket_api"]
+    assert "after_dependencies" not in manifest
     keys = list(manifest)
     assert keys[:2] == ["domain", "name"] and keys[2:] == sorted(keys[2:])
 

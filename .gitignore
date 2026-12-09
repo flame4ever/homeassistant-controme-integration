@@ -2,6 +2,8 @@
 *.yaml
 # The service descriptions belong to the integration
 !custom_components/controme/services.yaml
+# The self-assessment against the Home Assistant quality scale
+!custom_components/controme/quality_scale.yaml
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
@@ -167,3 +169,6 @@ cython_debug/
 
 .ha_token
 .ha_token_prod
+
+# Local tool settings
+.claude/
