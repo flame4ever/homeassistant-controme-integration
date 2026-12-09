@@ -6,6 +6,7 @@
 // config entry.
 
 const STORAGE_MODE = "controme-panel-mode";
+const STORAGE_PERIOD = "controme-panel-period";
 const MODE_COMPACT = "compact";
 const MODE_EXPERT = "expert";
 const VIEW_ROOMS = "rooms";
@@ -33,6 +34,9 @@ export const PENDING_TIMEOUT_MS = 30000;
 export const SLOT_MS = 5 * 60 * 1000;
 export const SLOTS = 288;
 export const FRAMES = SLOTS + 1;
+// The history view can show these many hours instead; a longer period keeps the 5 minute steps
+export const PERIOD_HOURS = [3, 6, 12, 24, 48, 72];
+export const DEFAULT_PERIOD = 24;
 // Review of one room: 48 hours of the same statistics
 export const REVIEW_SLOTS = 576;
 // A room without an open valve counts as cooling down if it lost this much in 30 minutes
@@ -248,6 +252,25 @@ export function statisticsToSlots(rows, windowStart, length = FRAMES) {
   return slots;
 }
 
+/** A period of the history view in hours: one of PERIOD_HOURS, anything else is the default. */
+export function validPeriod(hours) {
+  const value = Number(hours);
+  return PERIOD_HOURS.includes(value) ? value : DEFAULT_PERIOD;
+}
+
+/** The 5 minute slots of a period. */
+export function periodSlots(hours) {
+  return (validPeriod(hours) * 3600000) / SLOT_MS;
+}
+
+/** Every how many hours the axis of a period gets a label, so about four to six fit. */
+export function periodAxisStep(hours) {
+  const period = validPeriod(hours);
+  if (period <= 6) return 1;
+  if (period <= 12) return 3;
+  return period <= 24 ? 6 : 12;
+}
+
 /** The mean of the given values per frame, null where none of them has a value. */
 export function meanPerFrame(seriesList, length = FRAMES) {
   const result = new Array(length).fill(null);
@@ -266,7 +289,7 @@ export function meanPerFrame(seriesList, length = FRAMES) {
   return result;
 }
 
-/** SVG paths of the house area on a 288 x 100 canvas: gaps stay open, nothing is interpolated. */
+/** SVG paths of the house area on a canvas one unit wide per value and 100 high: gaps stay open, nothing is interpolated. */
 export function areaPaths(values) {
   const clampPercent = (value) => Math.min(100, Math.max(0, value));
   const fills = [];
@@ -550,8 +573,9 @@ const TEXTS = {
     unavailable: "Nicht verfügbar",
     unavailableHint: "Controme meldet für diesen Raum gerade keine Daten.",
     floorFallback: "Räume",
-    timelapseSubtitle: (count) => `Was im Haus in den letzten 24 Stunden passiert ist · ${count} Räume`,
-    toRoomList: "Zur Raumliste",
+    timelapseSubtitle: (count) => `Was im Haus passiert ist, zum Abspielen · ${count} Räume`,
+    period: "Zeitraum",
+    periods: { 3: "3 Stunden", 6: "6 Stunden", 12: "12 Stunden", 24: "24 Stunden", 48: "2 Tage", 72: "3 Tage" },
     legendActual: "Ist-Temperatur",
     legendTarget: "Soll",
     legendValvesOutput: "Ventilöffnung je Heizkreis",
@@ -662,8 +686,9 @@ const TEXTS = {
     unavailable: "Unavailable",
     unavailableHint: "Controme currently reports no data for this room.",
     floorFallback: "Rooms",
-    timelapseSubtitle: (count) => `What happened in the house in the last 24 hours · ${count} rooms`,
-    toRoomList: "To the room list",
+    timelapseSubtitle: (count) => `What happened in the house, to play back · ${count} rooms`,
+    period: "Period",
+    periods: { 3: "3 hours", 6: "6 hours", 12: "12 hours", 24: "24 hours", 48: "2 days", 72: "3 days" },
     legendActual: "Current temperature",
     legendTarget: "Target",
     legendValvesOutput: "Valve opening per circuit",
@@ -1396,6 +1421,11 @@ const TIMELAPSE_CSS = `
 .tl-title { margin: 0; font-size: 20px; font-weight: 600; line-height: 28px; color: var(--text); }
 .tl-subtitle { margin-top: 6px; font-size: 13px; color: var(--text-2); }
 .tl-link { flex: 0 0 auto; color: var(--accent-text); font-size: 13px; font-weight: 600; }
+.tl-period { flex: 0 1 260px; min-width: 180px; font-size: 13px; color: var(--text-2); }
+.tl-period label { display: block; }
+.tl-period b { color: var(--text); font-weight: 600; }
+.tl-period input { display: block; width: 100%; height: 28px; margin: 2px 0 0; accent-color: var(--accent); cursor: pointer; }
+.tl-period-ends { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-3); }
 .player {
   display: flex;
   align-items: center;
@@ -1506,7 +1536,9 @@ const TIMELAPSE_CSS = `
   .player { height: auto; flex-wrap: wrap; padding: 10px; }
   .player-time { flex: 1 1 auto; }
   .player-chart { flex: 1 1 100%; margin-top: 8px; }
-  .tl-head { flex-direction: column; align-items: flex-start; gap: 4px; }
+  .tl-head { flex-direction: column; align-items: stretch; gap: 10px; }
+  .tl-period { flex: 0 0 auto; }
+  .tl-period input { height: 44px; }
 }
 `;
 
@@ -1550,6 +1582,9 @@ export class ContromePanel extends Base {
     this._route = null;
     this._narrow = false;
     this._mode = this._readMode();
+    this._period = this._readPeriod();
+    // The period under the thumb while the slider is dragged, null otherwise
+    this._periodPreview = null;
     this._view = VIEW_ROOMS;
     this._knownIds = [];
     this._entitiesRef = null;
@@ -1567,7 +1602,7 @@ export class ContromePanel extends Base {
     this._closedFloors = new Set();
     this._history = null;
     this._historyToken = 0;
-    this._frameIndex = FRAMES - 1;
+    this._frameIndex = this._slots();
     this._playing = false;
     this._playFrame = null;
     this._scrubPointer = null;
@@ -1592,6 +1627,7 @@ export class ContromePanel extends Base {
     this.shadowRoot.addEventListener("click", (event) => this._onClick(event));
     this.shadowRoot.addEventListener("keydown", (event) => this._onKeyDown(event));
     this.shadowRoot.addEventListener("change", (event) => this._onChange(event));
+    this.shadowRoot.addEventListener("input", (event) => this._onInput(event));
     this.shadowRoot.addEventListener("pointerdown", (event) => this._onPointerDown(event));
     this.shadowRoot.addEventListener("pointermove", (event) => this._onPointerMove(event));
     this.shadowRoot.addEventListener("pointerup", (event) => this._onPointerUp(event));
@@ -1687,6 +1723,60 @@ export class ContromePanel extends Base {
     return language.startsWith("de") ? TEXTS.de : TEXTS.en;
   }
 
+  _readPeriod() {
+    try {
+      return validPeriod(globalThis.localStorage?.getItem(STORAGE_PERIOD) ?? DEFAULT_PERIOD);
+    } catch (_err) {
+      return DEFAULT_PERIOD;
+    }
+  }
+
+  /** Slots of the chosen period; the frame after the last slot is the live state. */
+  _slots() {
+    return periodSlots(this._period);
+  }
+
+  /** Another period: the playback stops and the history is loaded again for it. */
+  _setPeriod(hours) {
+    const period = validPeriod(hours);
+    this._periodPreview = null;
+    if (period === this._period) {
+      this._render();
+      return;
+    }
+    this._period = period;
+    try {
+      globalThis.localStorage?.setItem(STORAGE_PERIOD, String(period));
+    } catch (_err) {
+      // Private windows may refuse storage, the period then only lasts for this visit
+    }
+    this._stopPlayback();
+    this._history = null;
+    this._render();
+  }
+
+  /** While the slider moves, the view already names that period; loading waits for the release. */
+  _onInput(event) {
+    const field = event.target instanceof Element ? event.target.closest('[data-field="period"]') : null;
+    if (!field) return;
+    const hours = PERIOD_HOURS[Number(field.value)];
+    if (!hours || hours === this._shownPeriod()) return;
+    // Kept as state, so the re-renders during the drag do not put label and thumb back
+    this._periodPreview = hours;
+    this._stopPlayback();
+    this._render();
+  }
+
+  _shownPeriod() {
+    return this._periodPreview ?? this._period;
+  }
+
+  _syncPeriodInput() {
+    const field = this.shadowRoot.querySelector('[data-field="period"]');
+    const value = String(PERIOD_HOURS.indexOf(this._shownPeriod()));
+    if (field && field.value !== value) field.value = value;
+  }
+
   _readMode() {
     try {
       const stored = globalThis.localStorage?.getItem(STORAGE_MODE);
@@ -1721,6 +1811,7 @@ export class ContromePanel extends Base {
   _setView(view) {
     this._view = view;
     // Leaving the time-lapse stops the playback, coming back to it loads newer data
+    this._periodPreview = null;
     this._stopPlayback();
     if (view === VIEW_TIMELAPSE && this._history && Date.now() - this._history.loadedAt > HISTORY_MAX_AGE_MS) {
       this._history = null;
@@ -1811,6 +1902,7 @@ export class ContromePanel extends Base {
     this._template.innerHTML = this._renderApp();
     morph(this._app, this._template.content.firstElementChild);
     this._syncScheduleInputs();
+    this._syncPeriodInput();
     this._syncCountdown();
   }
 
@@ -2218,6 +2310,10 @@ export class ContromePanel extends Base {
 
   _onChange(event) {
     const field = event.target instanceof Element ? event.target.closest("[data-field]") : null;
+    if (field?.dataset.field === "period") {
+      this._setPeriod(PERIOD_HOURS[Number(field.value)]);
+      return;
+    }
     if (!field || !this._schedule) return;
     if (field.dataset.field === "enabled") {
       this._editSchedule((schedule) => ({ ...schedule, enabled: field.checked }));
@@ -2861,14 +2957,15 @@ export class ContromePanel extends Base {
   async _loadHistory(rooms) {
     const token = (this._historyToken += 1);
     const windowEnd = Date.now();
-    const windowStart = windowEnd - SLOTS * SLOT_MS;
+    const slots = this._slots();
+    const windowStart = windowEnd - slots * SLOT_MS;
     const sources = this._historySources(rooms);
     const ids = new Set();
     for (const source of sources.values()) {
       for (const id of [source.current, source.target, ...source.valves]) if (id) ids.add(id);
     }
     this._history = { state: "loading", loadedAt: windowEnd, windowStart, windowEnd, sources, series: new Map() };
-    this._frameIndex = FRAMES - 1;
+    this._frameIndex = this._slots();
     let state = "ready";
     const series = new Map();
     try {
@@ -2882,7 +2979,7 @@ export class ContromePanel extends Base {
             types: ["mean"],
           })
         : {};
-      for (const id of ids) series.set(id, statisticsToSlots(answer?.[id], windowStart));
+      for (const id of ids) series.set(id, statisticsToSlots(answer?.[id], windowStart, slots + 1));
     } catch (_err) {
       state = "error";
     }
@@ -2894,7 +2991,7 @@ export class ContromePanel extends Base {
   _valueAt(entityId, frame) {
     if (!entityId) return null;
     // The last frame is the live state, the statistics lag 5-10 minutes behind
-    if (frame >= FRAMES - 1) return stateNumber(this._hass, entityId);
+    if (frame >= this._slots()) return stateNumber(this._hass, entityId);
     return this._history?.series.get(entityId)?.[frame] ?? null;
   }
 
@@ -2904,16 +3001,17 @@ export class ContromePanel extends Base {
       this._render();
       return;
     }
-    if (this._frameIndex >= FRAMES - 1) this._frameIndex = 0;
+    const slots = this._slots();
+    if (this._frameIndex >= slots) this._frameIndex = 0;
     this._playing = true;
     let last = performance.now();
     let position = this._frameIndex;
     const tick = (now) => {
       if (!this._playing) return;
-      position += ((now - last) / PLAY_DURATION_MS) * SLOTS;
+      position += ((now - last) / PLAY_DURATION_MS) * slots;
       last = now;
-      if (position >= FRAMES - 1) {
-        this._frameIndex = FRAMES - 1;
+      if (position >= slots) {
+        this._frameIndex = this._slots();
         this._stopPlayback();
         this._render();
         return;
@@ -2935,14 +3033,14 @@ export class ContromePanel extends Base {
   }
 
   _setFrame(frame) {
-    this._frameIndex = Math.min(FRAMES - 1, Math.max(0, frame));
+    this._frameIndex = Math.min(this._slots(), Math.max(0, frame));
     this._render();
   }
 
   _scrubTo(event, element) {
     const rect = element.getBoundingClientRect();
     if (rect.width <= 0) return;
-    this._setFrame(Math.round(((event.clientX - rect.left) / rect.width) * (FRAMES - 1)));
+    this._setFrame(Math.round(((event.clientX - rect.left) / rect.width) * this._slots()));
   }
 
   _frameLabel(time) {
@@ -2962,12 +3060,13 @@ export class ContromePanel extends Base {
     if (!this._history) this._loadHistory(rooms);
     const history = this._history;
     const frame = this._frameIndex;
-    const percent = (frame / (FRAMES - 1)) * 100;
+    const slots = this._slots();
+    const percent = (frame / slots) * 100;
     const time = history.windowStart + frame * SLOT_MS;
     const roomMeans = [...history.sources.values()]
       .filter((source) => source.valves.length)
-      .map((source) => meanPerFrame(source.valves.map((id) => this._valveSeries(id))));
-    const area = areaPaths(meanPerFrame(roomMeans));
+      .map((source) => meanPerFrame(source.valves.map((id) => this._valveSeries(id)), slots + 1));
+    const area = areaPaths(meanPerFrame(roomMeans, slots + 1));
     const kinds = [...history.sources.values()].map((source) => source.kind).filter(Boolean);
     const hasValveData = kinds.length > 0;
     const anyOutputs = rooms.some((room) => room.outputs);
@@ -2976,7 +3075,9 @@ export class ContromePanel extends Base {
     const ticks = axisTicks(
       history.windowStart,
       (date) => new Intl.DateTimeFormat(language, { weekday: "short" }).format(date).replace(".", ""),
-      (date) => `${pad(date.getHours())}:00`
+      (date) => `${pad(date.getHours())}:00`,
+      slots,
+      periodAxisStep(this._period)
     );
     const messages = [];
     if (history.state === "error") messages.push(texts.historyMissing);
@@ -2997,15 +3098,20 @@ export class ContromePanel extends Base {
           <h1 class="tl-title">${escapeHtml(texts.timelapse)}</h1>
           <div class="tl-subtitle">${escapeHtml(texts.timelapseSubtitle(rooms.length))}</div>
         </div>
-        <a class="tl-link" href="#" data-action="navigate" data-view="${VIEW_ROOMS}">${escapeHtml(texts.toRoomList)} ›</a>
+        <div class="tl-period">
+          <label for="tl-period">${escapeHtml(texts.period)}: <b class="tl-period-value">${escapeHtml(texts.periods[this._shownPeriod()])}</b></label>
+          <input id="tl-period" type="range" min="0" max="${PERIOD_HOURS.length - 1}" step="1" value="${PERIOD_HOURS.indexOf(this._shownPeriod())}" data-field="period"
+            aria-valuetext="${escapeHtml(texts.periods[this._shownPeriod()])}">
+          <div class="tl-period-ends" aria-hidden="true"><span>${escapeHtml(texts.periods[PERIOD_HOURS[0]])}</span><span>${escapeHtml(texts.periods[PERIOD_HOURS[PERIOD_HOURS.length - 1]])}</span></div>
+        </div>
       </div>
       <div class="player">
         <button type="button" class="play-button" data-action="play" aria-label="${escapeHtml(this._playing ? texts.pause : texts.play)}">${icon(this._playing ? "pause" : "play")}</button>
         <div class="player-time">${escapeHtml(this._frameLabel(time))}</div>
         <div class="player-chart">
-          ${area.fill ? `<div class="tl-area"><svg viewBox="0 0 288 100" preserveAspectRatio="none" aria-hidden="true"><path d="${area.fill}"></path><path class="tl-area-line" d="${area.line}"></path></svg></div>` : ""}
+          ${area.fill ? `<div class="tl-area"><svg viewBox="0 0 ${slots} 100" preserveAspectRatio="none" aria-hidden="true"><path d="${area.fill}"></path><path class="tl-area-line" d="${area.line}"></path></svg></div>` : ""}
           <div class="tl-progress" data-role="scrub" role="slider" tabindex="0" aria-label="${escapeHtml(texts.position)}"
-            aria-valuemin="0" aria-valuemax="${FRAMES - 1}" aria-valuenow="${frame}" aria-valuetext="${escapeHtml(this._frameLabel(time))}">
+            aria-valuemin="0" aria-valuemax="${slots}" aria-valuenow="${frame}" aria-valuetext="${escapeHtml(this._frameLabel(time))}">
             <div class="tl-progress-fill" style="width:${percent.toFixed(3)}%"></div>
             <div class="tl-progress-handle" style="left:${percent.toFixed(3)}%"></div>
           </div>
@@ -3023,10 +3129,10 @@ export class ContromePanel extends Base {
   }
 
   _valveSeries(entityId) {
-    const series = this._history?.series.get(entityId) ?? new Array(FRAMES).fill(null);
+    const series = this._history?.series.get(entityId) ?? new Array(this._slots() + 1).fill(null);
     const live = stateNumber(this._hass, entityId);
     const copy = series.slice();
-    copy[FRAMES - 1] = live;
+    copy[this._slots()] = live;
     return copy;
   }
 

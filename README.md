@@ -22,7 +22,7 @@ Home Assistant integration for Controme heating systems. This integration allows
 - Transmission monitoring: shows when Controme last received sensor data and flags sensors that stopped transmitting
 - List of the Controme temperature scenes
 - Services for temporary temperatures, resetting them and single-room scenes
-- Dashboard panel with room cards, a detail view and a 24 hour history view (see "Dashboard Panel")
+- Dashboard panel with room cards, a detail view and a history view of up to 3 days (see "Dashboard Panel")
 - Automatic updates every 60 seconds
 
 ## Installation
@@ -105,7 +105,7 @@ The integration adds a panel "Controme" to the Home Assistant sidebar (`/controm
 
 - **Übersicht:** one card per room with the current temperature, the target below the name, and, opened, the boost slider and the schedule.
 - **Details:** a temperature bar from 15 to 30 °C with current temperature (gray), target (dark mark, light in dark mode) and effective target (mark in the accent color: target minus total offset), one valve bar per output (raw value in the tooltip) and the numbers with 2 decimals. Return temperatures are listed separately, because Controme does not assign them to an output.
-- **Verlauf:** the last 24 hours as a playable view of all rooms, with the mean valve opening of the house over time. The last point comes from the live states. A card turns orange while a valve is open and is tinted in the accent color while all valves are closed and the room lost at least 0.1 K in 30 minutes. Rooms without valve data stay neutral.
+- **Verlauf:** the last 24 hours as a playable view of all rooms; the slider "Zeitraum" changes this to 3, 6 or 12 hours or to 2 or 3 days (stored per browser, loaded again when the slider is released, with the keyboard after every step), with the mean valve opening of the house over time. The last point comes from the live states. A card turns orange while a valve is open and is tinted in the accent color while all valves are closed and the room lost at least 0.1 K in 30 minutes. Rooms without valve data stay neutral.
 - **Rückblick:** the room name in Details and in the Verlauf opens the last 48 hours of this room: current temperature, target and valve opening. Valve data exist from the moment the sensors are enabled.
 
 ### Data sources

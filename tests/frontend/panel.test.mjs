@@ -13,6 +13,11 @@ import {
   roomActivity,
   runningRaise,
   FRAMES,
+  PERIOD_HOURS,
+  DEFAULT_PERIOD,
+  periodAxisStep,
+  periodSlots,
+  validPeriod,
   SLOTS,
   SLOT_MS,
   WRITE_IDLE,
@@ -751,6 +756,36 @@ test("schedule: importing only changes the editor, pushing goes through the save
   assert.ok(open.includes('if (this._schedule?.phase === "saving") return;'), "no other editor opens during a save");
   const targets = source.slice(source.indexOf("  _pushTargets(schedule)"), source.indexOf("  async _saveSchedule()"));
   assert.ok(targets.includes("this._writeEntities") && targets.includes("schedule.pushTo.includes("));
+});
+
+test("history: the period comes from a fixed list, its slots and axis follow it", () => {
+  assert.deepEqual(PERIOD_HOURS, [3, 6, 12, 24, 48, 72]);
+  assert.equal(validPeriod("48"), 48, "the stored value is a string");
+  for (const broken of [null, undefined, "", "5", 0, -24, 1000, "abc"]) assert.equal(validPeriod(broken), DEFAULT_PERIOD);
+  assert.equal(periodSlots(24), SLOTS, "the default is the former fixed window");
+  assert.equal(periodSlots(3), 36);
+  assert.equal(periodSlots(72), 864);
+  assert.equal(periodSlots("nonsense"), SLOTS);
+  assert.deepEqual(PERIOD_HOURS.map(periodAxisStep), [1, 1, 3, 6, 12, 12]);
+  // Every period gets some labels, never a crowded axis
+  const start = new Date(2026, 11, 8, 10, 20).getTime();
+  for (const hours of PERIOD_HOURS) {
+    const ticks = axisTicks(start, () => "D", (date) => String(date.getHours()), periodSlots(hours), periodAxisStep(hours));
+    assert.ok(ticks.length >= 2 && ticks.length <= 6, `${hours} h: ${ticks.length} labels`);
+  }
+  const source = readFileSync(SOURCE_URL, "utf8");
+  const set = source.slice(source.indexOf("  _setPeriod(hours) {"), source.indexOf("  _onInput(event) {"));
+  assert.ok(set.includes("this._stopPlayback();") && set.includes("this._history = null;"), "a new period loads again");
+  const input = source.slice(source.indexOf("  _onInput(event) {"), source.indexOf("  _syncPeriodInput() {"));
+  assert.ok(!input.includes("_setPeriod") && !input.includes("callWS"), "moving the slider loads nothing before the release");
+  assert.ok(input.includes("this._periodPreview = hours;") && input.includes("this._stopPlayback();"), "the dragged period is state, not only DOM");
+  const sync = source.slice(source.indexOf("  _syncPeriodInput() {"), source.indexOf("  _readMode() {"));
+  assert.ok(sync.includes("this._shownPeriod()") && !sync.includes("activeElement"), "a render during the drag keeps the thumb");
+  const view = source.slice(source.indexOf("  _renderTimelapse(floors) {"), source.indexOf("  _valveSeries(entityId) {"));
+  assert.equal(view.split("texts.periods[this._shownPeriod()]").length - 1, 2, "label and aria text follow the dragged period");
+  assert.ok(set.indexOf("this._periodPreview = null;") < set.indexOf("if (period === this._period)"), "the release always ends the preview");
+  const timelapse = source.slice(source.indexOf("  async _loadHistory(rooms) {"), source.indexOf("  _onGlobalKey(event) {"));
+  assert.ok(!/FRAMES|[^_.A-Z]SLOTS/.test(timelapse), "the history view no longer uses the fixed 24 hours");
 });
 
 test("schedule: the editor saves only with its button and stores nothing on the way", () => {
