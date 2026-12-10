@@ -431,7 +431,9 @@ def test_services_yaml_matches_schema():
     assert fields["duration"]["selector"]["number"]["max"] == 1440
     assert data["set_temporary_temperature"]["target"]["entity"] == {
         "integration": "controme", "domain": "climate"}
-    assert set(data) == {"set_temporary_temperature", "activate_scene", "reset_temporary_temperature"}
+    assert set(data) == {"set_temporary_temperature", "set_permanent_temperature", "activate_scene",
+                         "reset_temporary_temperature"}
+    assert set(data["set_permanent_temperature"]["fields"]) == {"temperature"}
     scene = data["activate_scene"]
     assert scene["target"]["entity"] == {"integration": "controme", "domain": "climate"}
     assert set(scene["fields"]) == {"scene_id", "duration"}
