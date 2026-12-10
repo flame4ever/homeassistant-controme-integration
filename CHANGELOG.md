@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.8.1 (2026-12-10)
+
+### Changes
+- **History view (panel)**: the player with the play button, the time and the position bar stays at the top while the rooms scroll below it. Title, period slider and legend scroll away as before.
+
+### Notes
+- Only the panel changed; entities, services and options are the same as in 2.8.0.
+- The demo GIFs in the README show the new behaviour.
+
 ## 2.8.0 (2026-12-10)
 
 ### New Features
