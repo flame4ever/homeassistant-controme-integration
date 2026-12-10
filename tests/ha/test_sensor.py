@@ -392,8 +392,17 @@ async def test_sleeve_sensor_is_a_return_sensor(hass, entry, controme, temps):
     registered = er.async_get(hass).async_get("sensor.controme_room_11_return")
     assert registered.unique_id == f"1_1_11_return_{sensor['name']}"
     # Not a second time as further room sensor
-    assert len([entity_id for entity_id in hass.states.async_entity_ids("sensor") if "room_11" in entity_id
-                and sensor["name"][-2:] in entity_id]) == 0
+    assert hass.states.get(f"sensor.controme_room_11_sensor_{sensor['name']}") is None
+
+
+async def test_sleeve_sensor_with_a_quantity_stays_a_room_sensor(hass, entry, controme, temps):
+    """Earlier versions created it as further room sensor; its entity and history stay."""
+    sensor = room(temps, 11)["sensoren"][1]
+    sensor["beschreibung"] = "Hülsenfühler Temperatur Room 11"
+    await setup_entry(hass, entry)
+    assert hass.states.get("sensor.controme_room_11_return") is None
+    registered = er.async_get(hass).async_get(f"sensor.controme_room_11_sensor_{sensor['name']}")
+    assert registered.unique_id == f"1_1_11_sensor_{sensor['name']}"
 
 
 @pytest.mark.parametrize(

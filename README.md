@@ -116,7 +116,7 @@ For each room, the integration creates:
 - Current Temperature
 - Target Temperature
 - Humidity
-- Return Temperature (if available): sensors whose Controme description names the return flow ("Rücklauf", "Ruecklauf", "Return", "RL") or, as in newer firmware, the sensor kind ("Hülsenfühler <room>"; not if the description names "Vorlauf")
+- Return Temperature (if available): sensors whose Controme description names the return flow ("Rücklauf", "Ruecklauf", "Return", "RL") or, as in newer firmware, the sensor kind ("Hülsenfühler <room>"; not if the description names "Vorlauf", a temperature or a humidity, such a sensor stays a further sensor)
 - Total Offset (unit °C as before, although it is a difference; changing the unit would break the long-term statistics)
 - Operation Mode
 - **Control Deviation** (`sensor.controme_<room>_control_deviation`, unit K, device class temperature difference): current temperature minus target temperature plus total offset, rounded to 0.01 K. Negative means too cold. Calculated from the room data without an extra request; only created for rooms with current and target temperature. A missing total offset counts as 0.

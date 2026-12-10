@@ -116,7 +116,11 @@ def test_outputs():
      # Written without umlauts, and the name of the sensor kind newer firmware uses
      ("Ruecklauf Bad", True), ("Hülsenfühler Büro", True), ("HÜLSENFÜHLER", True),
      ("Huelsenfuehler Bad", True), ("Hu\u0308lsenfu\u0308hler Bad", True), ("Ru\u0308cklauf", True),
-     ("Hülsenfühler Vorlauf", False), ("Hülse", False), ("Fühler Büro", False)],
+     ("Hülsenfühler Vorlauf", False), ("Hülse", False), ("Fühler Büro", False),
+     # Earlier versions created these as further room sensors, they keep their entity
+     ("Hülsenfühler Temperatur Büro", False), ("Hülsenfühler Feuchte", False),
+     # The return flow wins as before
+     ("Hülsenfühler Rücklauf Temp", True)],
 )
 def test_is_return_sensor(description, expected):
     assert helpers.is_return_sensor(description) is expected

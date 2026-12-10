@@ -4,6 +4,7 @@ import json
 
 import aiohttp
 import pytest
+import voluptuous as vol
 from homeassistant.components.climate import HVACMode
 from homeassistant.config_entries import SOURCE_REAUTH
 from homeassistant.core import State
@@ -745,7 +746,7 @@ async def test_set_permanent_temperature_service(hass, entry, controme, temps, o
 
 @pytest.mark.parametrize("temperature", [4.5, 30.5, "warm"])
 async def test_set_permanent_temperature_refuses_values_out_of_range(hass, loaded_entry, controme, temperature):
-    with pytest.raises(Exception):
+    with pytest.raises(vol.Invalid, match="temperature must be"):
         await hass.services.async_call(
             DOMAIN, "set_permanent_temperature", {"entity_id": ROOM_10, "temperature": temperature}, blocking=True
         )

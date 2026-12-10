@@ -197,11 +197,14 @@ def is_return_sensor(description: Optional[str]) -> bool:
         return True
     if re.search(r"rücklauf|ruecklauf|\breturn\b", description, re.IGNORECASE):
         return True
-    # Newer firmware names the return sensors after their kind ("Hülsenfühler Büro"),
-    # a sleeve sensor that names the flow ("Vorlauf") is none
+    # Newer firmware names the return sensors after their kind ("Hülsenfühler Büro").
+    # A sleeve sensor that names the flow ("Vorlauf") is none, and one that names a quantity
+    # ("Hülsenfühler Temperatur ...") stays the further room sensor it was before
     return (
         re.search(r"hülsenfühler|huelsenfuehler", description, re.IGNORECASE) is not None
         and re.search(r"vorlauf", description, re.IGNORECASE) is None
+        and ROOM_SENSOR_TEMPERATURE.search(description) is None
+        and ROOM_SENSOR_HUMIDITY.search(description) is None
     )
 
 # Further room sensors are only created if their description clearly names the quantity
