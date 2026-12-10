@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.7.0 (2026-12-10)
 
 ### New Features
 - **Minimize or maximize all** (panel): The Übersicht gets the buttons "Alle maximieren" and "Alle minimieren". They open every room card or reduce it to its header, and open the floors so the change is seen.
