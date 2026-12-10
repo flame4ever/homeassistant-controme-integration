@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### New Features
+- **Minimize or maximize all** (panel): The Übersicht gets the buttons "Alle maximieren" and "Alle minimieren". They open every room card or reduce it to its header, and open the floors so the change is seen.
+
+### Changes
+- "Alle aufklappen" and "Alle einklappen" now only open or close the floors and leave the cards as they are. In 2.6.0 they also opened or closed every card in the Übersicht; that is the job of the new buttons.
+
 ## 2.6.0 (2026-12-09)
 
 ### New Features

@@ -868,30 +868,36 @@ test("schedule: after a failed load nothing can be edited or saved", () => {
   assert.ok(source.includes('const locked = ["loading", "saving", "loadError"].includes(schedule.phase);'));
 });
 
-test("fold all: open and closed only when every floor and card agrees", () => {
+test("fold all: floors and cards are judged separately", () => {
   const floors = [
     { key: "a", rooms: [{ key: "r1" }, { key: "r2" }] },
     { key: "b", rooms: [{ key: "r3" }] },
   ];
   const expanded = new Map();
   const isExpanded = (room) => expanded.get(room.key) ?? true;
-  assert.deepEqual(foldState(floors, new Set(), isExpanded, true), { allOpen: true, allClosed: false });
+  const all = (floorsOpen, floorsClosed, cardsOpen, cardsClosed) => ({ floorsOpen, floorsClosed, cardsOpen, cardsClosed });
+  assert.deepEqual(foldState(floors, new Set(), isExpanded), all(true, false, true, false));
   expanded.set("r2", false);
-  assert.deepEqual(foldState(floors, new Set(), isExpanded, true), { allOpen: false, allClosed: false });
-  // Cards do not count where they cannot be folded
-  assert.deepEqual(foldState(floors, new Set(), isExpanded, false), { allOpen: true, allClosed: false });
-  assert.deepEqual(foldState(floors, new Set(["a", "b"]), isExpanded, false), { allOpen: false, allClosed: true });
-  assert.deepEqual(foldState(floors, new Set(["a", "b"]), isExpanded, true), { allOpen: false, allClosed: false });
+  assert.deepEqual(foldState(floors, new Set(), isExpanded), all(true, false, false, false));
+  assert.deepEqual(foldState(floors, new Set(["a"]), isExpanded), all(false, false, false, false));
+  assert.deepEqual(foldState(floors, new Set(["a", "b"]), isExpanded), all(false, true, false, false));
   for (const key of ["r1", "r2", "r3"]) expanded.set(key, false);
-  assert.deepEqual(foldState(floors, new Set(["a", "b"]), isExpanded, true), { allOpen: false, allClosed: true });
-  assert.deepEqual(foldState(floors, new Set(["a"]), isExpanded, true), { allOpen: false, allClosed: false });
+  assert.deepEqual(foldState(floors, new Set(["a", "b"]), isExpanded), all(false, true, false, true));
+  assert.deepEqual(foldState(floors, new Set(), isExpanded), all(true, false, false, true));
 });
 
-test("fold all: both buttons in Übersicht and Details, cards only fold in the Übersicht", () => {
+test("fold all: floor buttons in Übersicht and Details, card buttons only in the Übersicht", () => {
   const source = readFileSync(SOURCE_URL, "utf8");
   assert.equal(source.split("${this._foldBar(floors)}").length - 1, 2);
   assert.ok(source.includes('case "fold-all":'));
-  const fold = source.slice(source.indexOf("  _foldAll(open) {"), source.indexOf("  _foldBar(floors) {"));
-  assert.ok(fold.includes("if (this._view === VIEW_ROOMS)") && !fold.includes("callWS"), "folding sends nothing");
+  const fold = source.slice(source.indexOf("  _foldAll(kind, open) {"), source.indexOf("  _foldBar(floors) {"));
+  assert.ok(!fold.includes("callWS") && !fold.includes("_dispatchWrite"), "folding sends nothing");
+  assert.ok(fold.includes("if (this._view !== VIEW_ROOMS) return;"), "cards only change in the Übersicht");
+  // Floors leave the cards alone: the cards are only set in the branch for the cards
+  const floorsBranch = fold.slice(fold.indexOf("} else {"));
+  assert.ok(!floorsBranch.slice(0, floorsBranch.indexOf("this._render()")).includes("_expanded"));
   assert.ok(fold.indexOf("this._render()") < fold.indexOf(".focus()"), "the focus moves to the other button after the render");
+  assert.ok(fold.includes('[data-open="${open ? "0" : "1"}"]'), "the other button of the pair");
+  const bar = source.slice(source.indexOf("  _foldBar(floors) {"), source.indexOf("  _floorHead(floor) {"));
+  assert.ok(bar.includes("this._view === VIEW_ROOMS") && bar.includes("texts.maximizeAll") && bar.includes("texts.minimizeAll"));
 });
