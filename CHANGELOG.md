@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.7.0 (2026-12-10)
+
+### New Features
+- **Minimize or maximize all** (panel): The Übersicht gets the buttons "Alle maximieren" and "Alle minimieren". They open every room card or reduce it to its header, and open the floors so the change is seen.
+
+### Changes
+- "Alle aufklappen" and "Alle einklappen" now only open or close the floors and leave the cards as they are. In 2.6.0 they also opened or closed every card in the Übersicht; that is the job of the new buttons.
+
+### Notes
+- The demo in the README (light and dark) shows the new buttons and a weekly schedule with a night setback (19 °C from 20:00, 23 °C from 05:00). The offline preview `tests/panel_preview.html` now shows the real next switching point after saving a schedule.
+
 ## 2.6.0 (2026-12-09)
 
 ### New Features

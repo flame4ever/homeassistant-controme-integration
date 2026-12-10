@@ -251,7 +251,17 @@ const hass = {
         }
         window.__schedules[message.entity_id] = { enabled: message.enabled, days: message.days };
         // Like the integration: the next switching point shows up in the attributes
-        const next = message.days.flat()[0];
+        // The first point after now, looking a week ahead; days start with Monday
+        let next = null;
+        for (let offset = 0; offset <= 7 && !next; offset++) {
+          const day = new Date(Date.now() + offset * 86400000);
+          const points = [...(message.days[(day.getDay() + 6) % 7] ?? [])].sort((a, b) => a.time.localeCompare(b.time));
+          for (const point of points) {
+            const [hours, minutes] = point.time.split(":").map(Number);
+            const at = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hours, minutes).getTime();
+            if (at > Date.now()) { next = { at, temperature: point.temperature }; break; }
+          }
+        }
         const old = hass.states[message.entity_id];
         hass.states = {
           ...hass.states,
@@ -259,7 +269,7 @@ const hass = {
             ...old.attributes,
             schedule_enabled: message.enabled,
             ...(message.enabled && next ? {
-              schedule_next: new Date(Date.now() + 3 * 3600000).toISOString(),
+              schedule_next: new Date(next.at).toISOString(),
               schedule_next_temperature: next.temperature,
             } : { schedule_next: undefined, schedule_next_temperature: undefined }),
           } },
