@@ -906,3 +906,23 @@ test("fold all: floor buttons in Übersicht and Details, card buttons only in th
   assert.ok(bar.includes('texts.unfoldAll, "chevronDoubleDown", state.floorsOpen)'));
   assert.ok(bar.includes('texts.foldAll, "chevronDoubleUp", state.floorsClosed)'));
 });
+
+test("history: the player stays at the top while the rooms scroll", () => {
+  const source = readFileSync(SOURCE_URL, "utf8").replace(/\r\n/g, "\n");
+  // The player is the only child of the sticky strip, the room grid comes after it
+  const page = source.slice(source.indexOf('return `<div class="page-timelapse">'), source.indexOf("  _valveSeries(entityId) {"));
+  assert.ok(page.includes('<div class="tl-sticky"><div class="player">'));
+  assert.ok(page.indexOf('class="tl-sticky"') < page.indexOf("${grid}"));
+  const rule = source.slice(source.indexOf(".tl-sticky {"), source.indexOf(".player {"));
+  assert.ok(rule.includes("position: sticky;") && rule.includes("top: -1px;"));
+  // An opaque strip in the page color, above the cards and below the dialogs (z-index 10)
+  assert.ok(rule.includes("background: var(--bg);"));
+  assert.equal(Number(/z-index: (\d+);/.exec(rule)[1]) < 10, true);
+  // The scrolling area is .main; no element between it and the strip may clip or scroll
+  assert.ok(/\.main \{[^}]*overflow-y: auto;/.test(source));
+  assert.ok(!/\.page-timelapse \{[^}]*overflow/.test(source));
+  // A room name that gets the keyboard focus is scrolled to below the strip (the strip is 97 px high, 156 px when the player wraps)
+  assert.ok(/\.tl-card-open \{[^}]*scroll-margin-top: 112px;/.test(source));
+  assert.ok(/\.player \{ height: auto;[^}]*\}\n  \.tl-card-open \{ scroll-margin-top: 172px; \}/.test(source));
+});
+

@@ -1454,7 +1454,8 @@ const TIMELAPSE_CSS = `
   color: var(--text);
 }
 .pro-open { width: 100%; text-align: left; border-radius: 8px; }
-.tl-card-open { display: block; max-width: 100%; text-align: left; }
+/* Keyboard focus scrolls a room name into view below the fixed player, not behind it */
+.tl-card-open { display: block; max-width: 100%; text-align: left; scroll-margin-top: 112px; }
 .tl-card.is-heating { background: var(--tint-heat); }
 .tl-card.is-cooling { background: var(--tint-cool); }
 .legend-heating, .legend-cooling { width: 14px; height: 10px; border-radius: 3px; border: 1px solid var(--line); }
@@ -1487,11 +1488,21 @@ const TIMELAPSE_CSS = `
 .tl-period b { color: var(--text); font-weight: 600; }
 .tl-period input { display: block; width: 100%; height: 28px; margin: 2px 0 0; accent-color: var(--accent); cursor: pointer; }
 .tl-period-ends { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-3); }
+/* The player stays at the top of the scrolling area while the rooms scroll below it;
+   the strip in the page color hides the cards that pass behind it */
+.tl-sticky {
+  position: sticky;
+  /* One pixel above the edge: with a fractional position a line of the cards would show there */
+  top: -1px;
+  z-index: 2;
+  margin: 4px -8px -8px;
+  padding: 9px 8px 8px;
+  background: var(--bg);
+}
 .player {
   display: flex;
   align-items: center;
   height: 81px;
-  margin-top: 13px;
   padding: 0 14px 0 8px;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1595,6 +1606,7 @@ const TIMELAPSE_CSS = `
 @container (max-width: 639px) {
   .tl-grid { grid-template-columns: minmax(0, 1fr); }
   .player { height: auto; flex-wrap: wrap; padding: 10px; }
+  .tl-card-open { scroll-margin-top: 172px; }
   .player-time { flex: 1 1 auto; }
   .player-chart { flex: 1 1 100%; margin-top: 8px; }
   .tl-head { flex-direction: column; align-items: stretch; gap: 10px; }
@@ -3177,7 +3189,7 @@ export class ContromePanel extends Base {
           <div class="tl-period-ends" aria-hidden="true"><span>${escapeHtml(texts.periods[PERIOD_HOURS[0]])}</span><span>${escapeHtml(texts.periods[PERIOD_HOURS[PERIOD_HOURS.length - 1]])}</span></div>
         </div>
       </div>
-      <div class="player">
+      <div class="tl-sticky"><div class="player">
         <button type="button" class="play-button" data-action="play" aria-label="${escapeHtml(this._playing ? texts.pause : texts.play)}">${icon(this._playing ? "pause" : "play")}</button>
         <div class="player-time">${escapeHtml(this._frameLabel(time))}</div>
         <div class="player-chart">
@@ -3189,7 +3201,7 @@ export class ContromePanel extends Base {
           </div>
           <div class="tl-axis">${ticks.map((tick) => `<span style="left:${tick.percent.toFixed(3)}%">${escapeHtml(tick.label)}</span>`).join("")}</div>
         </div>
-      </div>
+      </div></div>
       <div class="tl-legend">
         <span><i class="legend-actual"></i>${escapeHtml(texts.legendActual)}</span>
         <span><i class="legend-target"></i>${escapeHtml(texts.legendTarget)}</span>

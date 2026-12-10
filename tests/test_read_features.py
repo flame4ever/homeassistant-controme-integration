@@ -801,7 +801,7 @@ def test_panel_missing_file_does_not_fail_setup():
 def test_manifest_dependencies_and_version():
     manifest = json.loads((ha_stubs.ROOT / "custom_components" / "controme" / "manifest.json")
                           .read_text(encoding="utf-8"))
-    assert manifest["version"] == "2.8.0"
+    assert manifest["version"] == "2.8.1"
     # The panel needs all four, so none of them is only an after_dependency
     assert manifest["dependencies"] == ["frontend", "http", "panel_custom", "websocket_api"]
     assert "after_dependencies" not in manifest
