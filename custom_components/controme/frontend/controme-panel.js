@@ -1620,6 +1620,7 @@ const TOUCH_CSS = `
   .floor-title::after { inset: -6px 0; }
   .floor-action::after { inset: -6px; }
   .fold-button::after { inset: -6px 0; }
+  .fold-bar { row-gap: 12px; }
   .play-button::after { inset: -2px; }
   .top-link::after, .card-toggle::after { inset: -2px; }
   .tl-link::after { inset: -15px -6px; }
@@ -2193,7 +2194,8 @@ export class ContromePanel extends Base {
             button("cards", false, texts.minimizeAll, "unfoldLess", state.floorsOpen && state.cardsClosed)
         )
       : "";
-    return `<div class="fold-bar" role="group" aria-label="${escapeHtml(texts.foldBar)}">
+    // Without the cards the group of the floors names itself
+    return `<div class="fold-bar"${cards ? ` role="group" aria-label="${escapeHtml(texts.foldBar)}"` : ""}>
       ${cards}
       ${group(
         texts.foldFloors,

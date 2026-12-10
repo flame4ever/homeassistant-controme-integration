@@ -897,7 +897,12 @@ test("fold all: floor buttons in Übersicht and Details, card buttons only in th
   const floorsBranch = fold.slice(fold.indexOf("} else {"));
   assert.ok(!floorsBranch.slice(0, floorsBranch.indexOf("this._render()")).includes("_expanded"));
   assert.ok(fold.indexOf("this._render()") < fold.indexOf(".focus()"), "the focus moves to the other button after the render");
-  assert.ok(fold.includes('[data-open="${open ? "0" : "1"}"]'), "the other button of the pair");
+  assert.ok(fold.includes('[data-kind="${kind === "cards" ? "cards" : "floors"}"][data-open="${open ? "0" : "1"}"]'), "the other button of the same pair");
   const bar = source.slice(source.indexOf("  _foldBar(floors) {"), source.indexOf("  _floorHead(floor) {"));
   assert.ok(bar.includes("this._view === VIEW_ROOMS") && bar.includes("texts.maximizeAll") && bar.includes("texts.minimizeAll"));
+  // A button is off only when it would change nothing: the card buttons also open the floors
+  assert.ok(bar.includes('texts.maximizeAll, "unfoldMore", state.floorsOpen && state.cardsOpen)'));
+  assert.ok(bar.includes('texts.minimizeAll, "unfoldLess", state.floorsOpen && state.cardsClosed)'));
+  assert.ok(bar.includes('texts.unfoldAll, "chevronDoubleDown", state.floorsOpen)'));
+  assert.ok(bar.includes('texts.foldAll, "chevronDoubleUp", state.floorsClosed)'));
 });
