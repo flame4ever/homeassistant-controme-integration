@@ -13,9 +13,11 @@
 - **Home Assistant 2026.11 and newer** (#39): the climate entity uses the new temperature attributes (`native_...`), the deprecation warnings in the log are gone. Older Home Assistant versions keep working.
 
 ### Changes
-- **Operation mode as a number**: 0 now means cooling and 1 off (2 = heating, 3 = on), following the IP-Symcon module; before, 0 was read as off and 1 as cooling. This only affects firmware that reports the operation mode as a number, and explains the swapped modes reported in #22.
+- **Operation mode as a number (changed behaviour)**: 0 now means cooling and 1 off (2 = heating, 3 = on), following the IP-Symcon module; before, 0 was read as off and 1 as cooling. This only affects firmware that reports the operation mode as a number; there the HVAC mode of the climate entity changes between off and cool, so check automations that use it. Controme does not document the numbers and the question in #22 stayed unanswered, so please report if your system shows the wrong mode.
 
 ### Notes
+- After the update every room with outputs gets one new entity "Valve open". Saving the options reloads the integration.
+- Sleeve sensors whose description also names "Vorlauf", a temperature or a humidity are not treated as return sensors.
 - The demo GIFs in the README are unchanged, the panel looks the same in this version.
 
 ## 2.7.0 (2026-12-10)
