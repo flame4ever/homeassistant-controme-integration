@@ -19,6 +19,14 @@
       "operation_mode": {
         "default": "mdi:thermostat"
       }
+    },
+    "binary_sensor": {
+      "valve_open": {
+        "default": "mdi:valve-closed",
+        "state": {
+          "on": "mdi:valve-open"
+        }
+      }
     }
   },
   "services": {
@@ -30,6 +38,9 @@
     },
     "activate_scene": {
       "service": "mdi:home-thermometer"
+    },
+    "set_permanent_temperature": {
+      "service": "mdi:thermometer-check"
     }
   }
 }

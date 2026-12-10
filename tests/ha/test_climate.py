@@ -4,6 +4,7 @@ import json
 
 import aiohttp
 import pytest
+import voluptuous as vol
 from homeassistant.components.climate import HVACMode
 from homeassistant.config_entries import SOURCE_REAUTH
 from homeassistant.core import State
@@ -114,9 +115,11 @@ async def test_state_and_attributes(hass, loaded_entry):
     ("betriebsart", "expected"),
     [
         ("heating", "heat"), ("Heating", "heat"), (" COOLING ", "cool"), ("off", "off"), ("on", "heat"),
-        (0, "off"), (1, "cool"), (2, "heat"), ("0", "off"), ("1", "cool"), ("2", "heat"),
+        # The integers follow the IP-Symcon module: 0 = cooling, 1 = off, 2 = heating, 3 = on
+        (0, "cool"), (1, "off"), (2, "heat"), (3, "heat"),
+        ("0", "cool"), ("1", "off"), ("2", "heat"), ("3", "heat"),
         # Unknown values count as heating
-        (3, "heat"), ("auto", "heat"), (True, "heat"), (False, "heat"), ([1], "heat"), (None, "heat"),
+        (4, "heat"), ("auto", "heat"), (True, "heat"), (False, "heat"), ([1], "heat"), (None, "heat"),
     ],
 )
 async def test_hvac_mode_follows_betriebsart(hass, entry, controme, temps, betriebsart, expected):
@@ -686,3 +689,117 @@ async def test_raise_is_not_restored(hass, entry, controme, extra):
     assert "raise_until" not in attributes
     assert "raise_previous_target" not in attributes
     assert entity(hass, ROOM_10).extra_restore_state_data is None
+
+
+# --- options: temporary targets on the thermostat, relay outputs ---------------------
+
+async def _setup_with_options(hass, entry, options: dict) -> None:
+    hass.config_entries.async_update_entry(entry, options=options)
+    await setup_entry(hass, entry)
+
+
+@pytest.mark.parametrize(
+    ("options", "duration"),
+    [
+        ({"set_temperature_mode": "temporary", "temporary_duration": 90}, "90"),
+        # Without a duration Controme uses its own default duration
+        ({"set_temperature_mode": "temporary"}, "default"),
+    ],
+)
+async def test_set_temperature_sets_a_temporary_target_with_the_option(hass, entry, controme, options, duration):
+    await _setup_with_options(hass, entry, options)
+    await _set_temperature(hass, 23.5)
+
+    assert controme.posts == [(write_url("ziel", 10), {"ziel": "23.5", "duration": duration, **CREDENTIALS})]
+    attributes = _attributes(hass)
+    assert attributes["temperature"] == 23.5
+    # Only with a duration the end and the value to return to are known
+    assert ("raise_until" in attributes) is (duration != "default")
+    if duration != "default":
+        assert attributes["raise_previous_target"] == 22.0
+
+
+@pytest.mark.parametrize("options", [{}, {"set_temperature_mode": "permanent", "temporary_duration": 90}])
+async def test_set_temperature_stays_permanent_without_the_option(hass, entry, controme, options):
+    await _setup_with_options(hass, entry, options)
+    await _set_temperature(hass, 20.5)
+    assert controme.posts == [(write_url("soll", 10), {"soll": "20.5", **CREDENTIALS})]
+
+
+@pytest.mark.parametrize("options", [{}, {"set_temperature_mode": "temporary", "temporary_duration": 90}])
+async def test_set_permanent_temperature_service(hass, entry, controme, temps, options):
+    await _setup_with_options(hass, entry, options)
+    await _raise(hass, 24, 60)
+    room(temps, 10)["solltemperatur"] = 20.3
+    # Like climate.set_temperature it takes values off the 0.5 grid
+    await hass.services.async_call(
+        DOMAIN, "set_permanent_temperature", {"entity_id": ROOM_10, "temperature": 20.3}, blocking=True
+    )
+    await hass.async_block_till_done()
+
+    assert controme.posts[-1] == (write_url("soll", 10), {"soll": "20.3", **CREDENTIALS})
+    attributes = _attributes(hass)
+    assert attributes["temperature"] == 20.3
+    assert "raise_until" not in attributes
+    assert _attributes(hass, ROOM_11)["temperature"] == 22.0
+
+
+@pytest.mark.parametrize("temperature", [4.5, 30.5, "warm"])
+async def test_set_permanent_temperature_refuses_values_out_of_range(hass, loaded_entry, controme, temperature):
+    with pytest.raises(vol.Invalid, match="temperature must be"):
+        await hass.services.async_call(
+            DOMAIN, "set_permanent_temperature", {"entity_id": ROOM_10, "temperature": temperature}, blocking=True
+        )
+    assert controme.posts == []
+
+
+async def test_set_permanent_temperature_needs_a_real_room(hass, entry, controme, temps):
+    temps.append({"id": 9, "etagenname": "Dach", "temperatur": 20.0, "solltemperatur": 19.0, "raeume": []})
+    await setup_entry(hass, entry)
+    with pytest.raises(ServiceValidationError) as raised:
+        await hass.services.async_call(
+            DOMAIN, "set_permanent_temperature",
+            {"entity_id": "climate.controme_room_9", "temperature": 20}, blocking=True,
+        )
+    assert raised.value.translation_key == "not_a_room"
+    assert controme.posts == []
+
+
+async def test_schedule_sets_the_permanent_target_with_the_temporary_option(hass, entry, controme):
+    await _setup_with_options(hass, entry, {"set_temperature_mode": "temporary", "temporary_duration": 90})
+    await entity(hass, ROOM_10).async_apply_schedule(18.0)
+    await hass.async_block_till_done()
+    assert controme.posts == [(write_url("soll", 10), {"soll": "18.0", **CREDENTIALS})]
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [({"relay_outputs": True}, {"12": 100, "13": 0}), ({}, {"12": 1, "13": 0})],
+)
+async def test_relay_outputs_are_shown_in_percent(hass, entry, controme, options, expected):
+    controme.set("outs", json=outs({(1, 10): {" 12": 1, "13": 0}}))
+    await _setup_with_options(hass, entry, options)
+    attributes = _attributes(hass)
+    assert attributes["outputs"] == expected
+    assert attributes["hvac_action"] == "heating"
+
+
+# --- temperature attributes of Home Assistant 2026.11 ----------------------------------
+
+async def test_no_deprecated_temperature_attributes(hass, loaded_entry, caplog):
+    """The entity provides the names its Home Assistant version reads, never both."""
+    from custom_components.controme import climate
+
+    members = vars(climate.ContromeClimate)
+    assert members["_attr_native_temperature_unit"] == "°C"
+    old_names = {"_attr_temperature_unit", "current_temperature", "target_temperature"}
+    if climate.NATIVE_TEMPERATURES:
+        assert not old_names & set(members)
+    else:
+        assert old_names <= set(members)
+    room_entity = entity(hass, ROOM_10)
+    assert room_entity._attr_native_current_temperature == 21.94
+    assert room_entity._attr_native_target_temperature == 22.0
+    attributes = _attributes(hass)
+    assert (attributes["current_temperature"], attributes["temperature"]) == (21.9, 22.0)
+    assert "deprecated" not in caplog.text.lower()

@@ -73,6 +73,16 @@ The animation shows the bundled dashboard panel with made-up rooms and values. I
 
 **Note on credentials:** During setup the integration only checks that the Controme system is reachable (the read API needs no login). Username and password are only checked when a target temperature is set. If they are wrong, setting a temperature fails with an authentication error.
 
+### Options
+Settings -> Devices & Services -> Controme -> Configure. Saving reloads the integration.
+- **Stale sensor threshold:** see "Transmission Monitoring".
+- **Rooms the panel may change:** see "Which rooms the panel may change".
+- **Setting the temperature on the thermostat:** what `climate.set_temperature` (thermostat card, automations, voice assistants) sets.
+  - *Permanent* (default): the target of the active Controme temperature scene, as in all earlier versions.
+  - *Temporary:* a temporary target that Controme ends by itself. The scenes and heating programs of Controme stay as they are, so a change in Home Assistant no longer overwrites a scene. `controme.reset_temporary_temperature` ends it early, `controme.set_permanent_temperature` still sets the permanent target. The weekly schedule of the panel and "keep" in the panel always set the permanent target.
+- **Duration of the temporary target:** minutes a temperature set on the thermostat lasts (1-1440), only used with "Temporary". Left empty, Controme uses its own default duration; the panel can then not show when the value ends.
+- **Relay outputs (on/off):** switch this on if your system switches the valves with relays (e.g. Controme Smart with a relay gateway). Controme reports such outputs as 0 and 1; with the option the valve position, the output sensors and the valve bars of the panel show 0 % and 100 %. The integration cannot detect the hardware, so the option is off by default; leave it off for systems that report the valve position in percent.
+
 ## Removal
 
 1. Go to Settings -> Devices & Services -> Controme, open the menu of the entry (three dots) and choose "Delete". This removes the devices and entities of the integration from Home Assistant, and the weekly schedules stored for this entry.
@@ -106,14 +116,17 @@ For each room, the integration creates:
 - Current Temperature
 - Target Temperature
 - Humidity
-- Return Temperature (if available)
+- Return Temperature (if available): sensors whose Controme description names the return flow ("Rücklauf", "Ruecklauf", "Return", "RL") or, as in newer firmware, the sensor kind ("Hülsenfühler <room>"; not if the description names "Vorlauf", a temperature or a humidity, such a sensor stays a further sensor)
 - Total Offset (unit °C as before, although it is a difference; changing the unit would break the long-term statistics)
 - Operation Mode
 - **Control Deviation** (`sensor.controme_<room>_control_deviation`, unit K, device class temperature difference): current temperature minus target temperature plus total offset, rounded to 0.01 K. Negative means too cold. Calculated from the room data without an extra request; only created for rooms with current and target temperature. A missing total offset counts as 0.
-- **Valve Position** (`sensor.controme_<room>_valve`, %): mean of the room's outputs from `/outs/`. The attribute `outputs` lists the single outputs (e.g. `{"6": 0, "7": 25}`). Only created for rooms with outputs. On relay systems the outputs are only 0 or 1, so the value is 0-1 "%" there.
+- **Valve Position** (`sensor.controme_<room>_valve`, %): mean of the room's outputs from `/outs/`. The attribute `outputs` lists the single outputs (e.g. `{"6": 0, "7": 25}`). Only created for rooms with outputs. On relay systems the outputs are only 0 or 1; switch on the option "Relay outputs" to get 0 and 100 %.
 - **Output** (`sensor.controme_<room>_output_<key>`, %): one sensor per output of the room, for the history in the history view of the dashboard panel.
-- **All sensors are enabled:** every sensor is created enabled. Sensors that an earlier version created disabled (valve position, outputs, further sensors) are enabled when the integration starts, as long as their room, output or sensor still exists; Home Assistant then reloads the integration once after about 30 seconds. A sensor you disabled yourself stays disabled. On relay systems the valve and output sensors show 0 or 1 %.
+- **All sensors are enabled:** every sensor is created enabled. Sensors that an earlier version created disabled (valve position, outputs, further sensors) are enabled when the integration starts, as long as their room, output or sensor still exists; Home Assistant then reloads the integration once after about 30 seconds. A sensor you disabled yourself stays disabled. On relay systems the valve and output sensors show 0 or 1 % unless the option "Relay outputs" is on.
 - **Further sensors** (`sensor.controme_<room>_sensor_<name>`): sensors of a room that are neither the room temperature sensor nor a return sensor, named after their Controme description, with the attributes `sensor_id` and `last_transmission`. Only sensors whose description clearly names humidity ("feuchte"/"humid", %) or temperature ("temp", °C) are created; all others are skipped (see the debug log), nothing is guessed. These sensors often only duplicate the existing humidity sensor of the room (e.g. "LuftFeuchte ..." sensors report the same value as the room humidity).
+
+### Binary Sensors
+- **Valve open** (`binary_sensor.controme_<room>_valve_open`, device class opening): on while at least one output of the room is above 0, so it works for relay systems (on/off) and for valve positions in percent alike. Only created for rooms with outputs in `/outs/`; unavailable while `/outs/` reports no numeric value.
 
 ### Transmission Monitoring (hub device)
 The Controme hub device gets three diagnostic entities, based on the "last transmission" time Controme reports for every sensor:
@@ -151,7 +164,7 @@ The integration adds a panel "Controme" to the Home Assistant sidebar (`/controm
 - History view: the 5 minute statistics of the recorder (`recorder/statistics_during_period`). Without the recorder the view says so and shows the current values, the other views keep working. Gaps stay open and are not interpolated.
 - Valve history: the sensors `sensor.controme_<room>_output_<key>` (one per output) if they are enabled, otherwise the room mean from `sensor.controme_<room>_valve`, otherwise there are no valve bars in the history view. Both are enabled unless you disabled them yourself; the history of a sensor starts when it is enabled.
 - The valve and output sensors are created as soon as `/outs/` reports outputs for a room, also later without a reload.
-- On relay systems the outputs are only 0 or 1, so a valve bar then looks almost empty. This cannot be told apart from a nearly closed valve; the raw value is in the tooltip.
+- On relay systems the outputs are only 0 or 1, so a valve bar then looks almost empty. With the option "Relay outputs" (see "Options") the bars show 0 and 100 %.
 
 ### Which rooms the panel may change
 Settings -> Devices & Services -> Controme -> Configure -> "Rooms the panel may change". **By default all rooms are released**, also rooms that are added in Controme later. Remove a room from the list to lock it: its slider then shows "Nur Anzeige" and its schedule pauses. With an empty list everything is read only. As soon as the list does not hold all rooms, a room added later is locked until you add it. A room whose climate entity is disabled in Home Assistant cannot be selected; saving the options then stores the selected rooms as a list. A list saved by an earlier version stays as it is, also an empty one (for example after only the threshold was changed): select all rooms and save to release everything, the list is then dropped and later rooms are released too.
@@ -187,7 +200,7 @@ Sets a temporary target temperature for the selected Controme climate entities. 
 
 Please note:
 - The duration is only approximate. In a test the temporary value ended earlier than requested.
-- Setting the temperature normally (`climate.set_temperature`) ends the temporary value.
+- Setting the temperature normally (`climate.set_temperature`) ends the temporary value, unless the option "Setting the temperature on the thermostat" is set to temporary; then use `controme.set_permanent_temperature` or `controme.reset_temporary_temperature`.
 - The Controme API reports no status of the temporary mode (no end time, no permanent target temperature). The new value is shown right away and confirmed by a refresh about 10 seconds later. The attributes `temporary_mode`, `temporary_until` and `permanent_target_temperature` only appear if a Controme firmware reports these documented fields.
 - To end a temporary temperature, use `controme.reset_temporary_temperature` (with firmwares that report the permanent target temperature, or for a raise with a duration that this integration remembers) or set the temperature normally.
 
@@ -198,6 +211,18 @@ target:
 data:
   temperature: 21.5
   duration: 60
+```
+
+### `controme.set_permanent_temperature`
+Sets the permanent target temperature of the selected Controme climate entities, one request per room, and ends a temporary value. With the default options this is what `climate.set_temperature` does; it is meant for systems where the option "Setting the temperature on the thermostat" is set to temporary.
+- `temperature` (required): 5-30 °C
+
+```yaml
+action: controme.set_permanent_temperature
+target:
+  entity_id: climate.controme_living_room
+data:
+  temperature: 21
 ```
 
 ### `controme.reset_temporary_temperature`
@@ -333,7 +358,8 @@ automation:
 - A raise remembers the target it found as the value to return to. On the tested firmware a temporary value set outside this integration (a scene, the Controme interface, a service call without duration) cannot be recognized, so ending a later raise then returns to that temporary value as the permanent target. The confirmation shows the value before anything is sent.
 - Heating programs (schedules) of the Controme system cannot be switched or shown: the API has no call for it. The weekly schedule of the panel is the integration's own and runs only while Home Assistant runs, see "Weekly schedule".
 - CPU load, temperature and uptime of the Controme system are not available through the API. Software and hardware version are only shown if the firmware reports them.
-- The valve position cannot tell relay outputs (0/1) from valve positions (0-100); the meaning depends on the Controme hardware. Outputs are read only, they cannot be set.
+- The integration cannot tell relay outputs (0/1) from valve positions (0-100), the API does not report the hardware. For relay systems switch on the option "Relay outputs"; the binary sensor "Valve open" works for both. Outputs are read only, they cannot be set.
+- If Controme reports the operation mode as a number, it is read as 0 = cooling, 1 = off, 2 = heating, 3 = on. Controme does not document these numbers; the order follows the IP-Symcon module for Controme.
 - Further room sensors are only created if their description clearly names humidity or temperature. Other sensor types (e.g. of a room controller or a wireless thermometer) are not created.
 - The total offset keeps the unit °C (with the temperature device class) for compatibility; for Fahrenheit users the converted value of this difference is not meaningful. The control deviation uses K with the device class for temperature differences, so Home Assistant converts it correctly as a difference.
 - Floors without rooms and rooms without their own ID are shown, but neither a target temperature nor a temporary temperature can be set for them.

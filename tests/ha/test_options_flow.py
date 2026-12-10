@@ -1,5 +1,6 @@
 """Options flow: the stale sensor threshold and the rooms the panel may change."""
 import pytest
+import voluptuous as vol
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import entity_registry as er
@@ -11,11 +12,24 @@ from .conftest import ENTRY_DATA, ROOM_10, ROOM_11
 
 THRESHOLD = "stale_threshold"
 ROOMS = "panel_write_entities"
+MODE = "set_temperature_mode"
+DURATION = "temporary_duration"
+RELAY = "relay_outputs"
+
+
+def _suggested(result, field: str):
+    """The value a field without a default shows."""
+    key = next(key for key in result["data_schema"].schema if key == field)
+    return (key.description or {}).get("suggested_value")
 
 
 def _defaults(result) -> dict:
     """The default values of a form, the rooms sorted."""
-    defaults = {str(key): key.default() for key in result["data_schema"].schema}
+    # Fields without a default (the duration) are left out
+    defaults = {
+        str(key): key.default() for key in result["data_schema"].schema
+        if key.default is not vol.UNDEFINED
+    }
     return {**defaults, ROOMS: sorted(defaults[ROOMS])}
 
 
@@ -54,7 +68,8 @@ async def test_form_defaults(hass, loaded_entry):
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "init"
     # Without the option every room is offered and chosen
-    assert _defaults(result) == {THRESHOLD: 15, ROOMS: _climates(hass)}
+    assert _defaults(result) == {THRESHOLD: 15, ROOMS: _climates(hass), MODE: "permanent", RELAY: False}
+    assert _suggested(result, DURATION) is None
     assert sorted(_offered(result)) == _climates(hass)
     assert len(_climates(hass)) == 11
 
@@ -135,7 +150,7 @@ async def test_choice_of_an_earlier_version_by_entity_id(hass, entry, controme):
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
     # A stored threshold below the minimum is shown raised to the minimum
-    assert _defaults(result) == {THRESHOLD: 5, ROOMS: [ROOM_10]}
+    assert _defaults(result) == {THRESHOLD: 5, ROOMS: [ROOM_10], MODE: "permanent", RELAY: False}
     result = await _configure(
         hass, result["flow_id"], {THRESHOLD: 5, ROOMS: [ROOM_10]}
     )
@@ -186,3 +201,41 @@ async def test_threshold_limits(hass, loaded_entry, threshold):
     result = await _configure(hass, result["flow_id"], {THRESHOLD: 1440})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"] == {THRESHOLD: 1440}
+
+
+# --- thermostat and outputs -----------------------------------------------------------
+
+async def test_temporary_mode_duration_and_relay_outputs_are_stored(hass, loaded_entry):
+    result = await _submit(hass, loaded_entry, {
+        THRESHOLD: 15, ROOMS: _climates(hass), MODE: "temporary", DURATION: 90.0, RELAY: True,
+    })
+    assert result["data"] == {THRESHOLD: 15, MODE: "temporary", DURATION: 90, RELAY: True}
+    assert isinstance(result["data"][DURATION], int)
+
+    # The form shows the stored values again
+    result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
+    defaults = _defaults(result)
+    assert (defaults[MODE], defaults[RELAY]) == ("temporary", True)
+    assert _suggested(result, DURATION) == 90
+
+    # Emptied duration: Controme uses its default duration
+    result = await _configure(hass, result["flow_id"], {THRESHOLD: 15, ROOMS: _climates(hass), MODE: "temporary", RELAY: False})
+    assert result["data"] == {THRESHOLD: 15, MODE: "temporary"}
+
+
+async def test_defaults_of_the_new_options_are_not_stored(hass, loaded_entry):
+    """Permanent and no relays are the defaults; a duration without "temporary" is dropped."""
+    result = await _submit(hass, loaded_entry, {
+        THRESHOLD: 15, ROOMS: _climates(hass), MODE: "permanent", DURATION: 90, RELAY: False,
+    })
+    assert result["data"] == {THRESHOLD: 15}
+    # The new fields can be left out, e.g. by a script written for an older version
+    result = await _submit(hass, loaded_entry, {THRESHOLD: 15, ROOMS: _climates(hass)})
+    assert result["data"] == {THRESHOLD: 15}
+
+
+@pytest.mark.parametrize("user_input", [{MODE: "eco"}, {DURATION: 0}, {DURATION: 1441}])
+async def test_invalid_thermostat_options_are_refused(hass, loaded_entry, user_input):
+    result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
+    with pytest.raises(InvalidData):
+        await _configure(hass, result["flow_id"], {THRESHOLD: 15, MODE: "temporary", **user_input})

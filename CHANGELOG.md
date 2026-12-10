@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.8.0 (2026-12-10)
+
+### New Features
+- **Temporary targets on the thermostat** (#37): the new option "Setting the temperature on the thermostat" lets `climate.set_temperature` set a temporary target (Controme `ziel`) instead of the permanent one (`soll`), with an optional duration. The scenes and heating programs of Controme then stay as they are. The default is unchanged (permanent).
+- **`controme.set_permanent_temperature`**: sets the permanent target whatever the option says. The weekly schedule and "keep" in the panel always set the permanent target.
+- **Valve open** (#33): a binary sensor per room with outputs (`binary_sensor.controme_<room>_valve_open`), on while an output is above 0.
+- **Relay outputs** (#33): with the new option "Relay outputs (on/off)" the valve position, the output sensors and the valve bars of the panel show 0 % and 100 % instead of 0 % and 1 %. Off by default, because the API does not report the hardware.
+
+### Fixes
+- **Return sensors with newer firmware** (#38): sensors described as "Hülsenfühler <room>" are created as return sensors again. "Ruecklauf" without umlaut is recognized too.
+- **Home Assistant 2026.11 and newer** (#39): the climate entity uses the new temperature attributes (`native_...`), the deprecation warnings in the log are gone. Older Home Assistant versions keep working.
+
+### Changes
+- **Operation mode as a number (changed behaviour)**: 0 now means cooling and 1 off (2 = heating, 3 = on), following the IP-Symcon module; before, 0 was read as off and 1 as cooling. This only affects firmware that reports the operation mode as a number; there the HVAC mode of the climate entity changes between off and cool, so check automations that use it. Controme does not document the numbers and the question in #22 stayed unanswered, so please report if your system shows the wrong mode.
+
+### Notes
+- After the update every room with outputs gets one new entity "Valve open". Saving the options reloads the integration.
+- Sleeve sensors whose description also names "Vorlauf", a temperature or a humidity are not treated as return sensors.
+- The demo GIFs in the README are unchanged, the panel looks the same in this version.
+
 ## 2.7.0 (2026-12-10)
 
 ### New Features

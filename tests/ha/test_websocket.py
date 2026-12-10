@@ -345,3 +345,16 @@ async def test_save_schedule_without_a_schedule_manager(hass, loaded_entry, clie
     loaded_entry.runtime_data.schedule_manager = None
     _refused(await _send(client, "save_schedule", entity_id=ROOM_10, enabled=True, days=WEEK), "panel_entry_not_loaded")
     assert (await _send(client, "schedules"))["result"] == {"schedules": {}}
+
+
+async def test_keep_sets_the_permanent_target_with_the_temporary_option(hass, entry, controme, temps, hass_ws_client):
+    """climate.set_temperature would start a new temporary value here, "keep" must not."""
+    hass.config_entries.async_update_entry(entry, options={"set_temperature_mode": "temporary", "temporary_duration": 30})
+    await setup_entry(hass, entry)
+    client = await hass_ws_client(hass)
+    await _send(client, "set_temporary_temperature", entity_id=ROOM_10, temperature=24, duration=60)
+    room(temps, 10)["solltemperatur"] = 24.0
+    message = await _send(client, "keep_temporary_temperature", entity_id=ROOM_10, temperature=24)
+    assert message["success"] is True
+    assert controme.posts[-1] == (write_url("soll", 10), {"soll": "24.0", **CREDENTIALS})
+    assert "raise_until" not in hass.states.get(ROOM_10).attributes

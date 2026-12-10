@@ -102,14 +102,20 @@
         "step": {
             "init": {
                 "title": "Controme Options",
-                "description": "Settings for the transmission monitoring of the Controme sensors and the dashboard panel.",
+                "description": "Settings for the transmission monitoring of the Controme sensors, the dashboard panel, the thermostat and the outputs.",
                 "data": {
                     "stale_threshold": "Stale sensor threshold",
-                    "panel_write_entities": "Rooms the panel may change"
+                    "panel_write_entities": "Rooms the panel may change",
+                    "set_temperature_mode": "Setting the temperature on the thermostat",
+                    "temporary_duration": "Duration of the temporary target",
+                    "relay_outputs": "Relay outputs (on/off)"
                 },
                 "data_description": {
                     "stale_threshold": "Minutes without a transmission after which a sensor counts as stale (minimum 5, maximum 1440, default 15).",
-                    "panel_write_entities": "All rooms are selected by default. Only the selected rooms can be changed in the dashboard panel (temporary raise, schedule), all others are read only. This only protects the panel: services, automations and other cards are not restricted, and it is no user permission system. Renaming an entity keeps it on this list."
+                    "panel_write_entities": "All rooms are selected by default. Only the selected rooms can be changed in the dashboard panel (temporary raise, schedule), all others are read only. This only protects the panel: services, automations and other cards are not restricted, and it is no user permission system. Renaming an entity keeps it on this list.",
+                    "set_temperature_mode": "What climate.set_temperature (thermostat card, automations, voice assistants) sets. Permanent changes the target of the active Controme temperature scene, as before. Temporary sets a temporary target that Controme ends by itself, so the scenes and heating programs of Controme stay as they are; controme.reset_temporary_temperature ends it early, controme.set_permanent_temperature still sets the permanent target. The weekly schedule of the panel always sets the permanent target.",
+                    "temporary_duration": "Minutes a temperature set on the thermostat lasts (1-1440), only used with \"Temporary\". Left empty, Controme uses its own default duration; the panel can then not show when the value ends.",
+                    "relay_outputs": "Switch this on if your system switches the valves with relays (Controme Smart with a relay gateway). Controme then reports the outputs as 0 and 1; with this option the valve position and the outputs show 0 % and 100 %. Leave it off for systems that report the valve position in percent."
                 }
             }
         }
@@ -119,6 +125,12 @@
             "options": {
                 "auto": "Search the network for Controme systems automatically",
                 "manual": "Enter IP address and credentials manually"
+            }
+        },
+        "set_temperature_mode": {
+            "options": {
+                "permanent": "Permanent (target of the active scene)",
+                "temporary": "Temporary (Controme returns to its target by itself)"
             }
         }
     },
@@ -167,6 +179,9 @@
         "binary_sensor": {
             "transmission_problem": {
                 "name": "Transmission problem"
+            },
+            "valve_open": {
+                "name": "Valve open"
             }
         }
     },
@@ -182,6 +197,16 @@
                 "duration": {
                     "name": "Duration",
                     "description": "Approximate duration in minutes (1-1440). Without a duration Controme uses its default duration."
+                }
+            }
+        },
+        "set_permanent_temperature": {
+            "name": "Set permanent temperature",
+            "description": "Sets the permanent target temperature of the selected Controme rooms, each room separately, and ends a temporary value. Does the same as climate.set_temperature with the default options; use it if the option \"Setting the temperature on the thermostat\" is set to temporary.",
+            "fields": {
+                "temperature": {
+                    "name": "Temperature",
+                    "description": "Permanent target temperature (5-30 °C)."
                 }
             }
         },

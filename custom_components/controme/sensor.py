@@ -30,6 +30,7 @@ from .helpers import (
     iter_rooms,
     normalize_outputs,
     parse_transmission,
+    room_outputs,
     scene_summaries,
     to_float,
     valve_position,
@@ -37,6 +38,7 @@ from .helpers import (
 from .const import (
     DOMAIN,
     CONF_HAUS_ID,
+    CONF_RELAY_OUTPUTS,
     ENTITY_ID_MAP,
     VALUE_MAP,
     SENSOR_TYPE_OPERATION_MODE,
@@ -104,7 +106,7 @@ SENSOR_TYPES: tuple[ContromeSensorEntityDescription, ...] = (
         native_unit_of_measurement=UnitOfTemperature.KELVIN,
         suggested_display_precision=2,
     ),
-    # Relay systems report 0/1, which shows as 0 or 1 %
+    # Relay systems report 0/1; with the option "relay outputs" this is shown as 0/100 %
     ContromeSensorEntityDescription(
         key=SENSOR_TYPE_VALVE,
         translation_key=SENSOR_TYPE_VALVE,
@@ -371,6 +373,7 @@ class ContromeSensor(CoordinatorEntity, SensorEntity):
         self._room_id = room_data.get("room_id", room_data.get("id"))
         self._floor_id = room_data.get("floor_id")
         self._house_id = config_entry.data[CONF_HAUS_ID]
+        self._relay_outputs = bool(config_entry.options.get(CONF_RELAY_OUTPUTS))
         
         # Set unique ID and entity ID
         self._attr_unique_id = f"{self._house_id}_{self._floor_id}_{self._room_id}_{sensor_type}"
@@ -478,8 +481,8 @@ class ContromeSensor(CoordinatorEntity, SensorEntity):
             self._has_value = value is not None
         elif self._sensor_type.startswith(SENSOR_TYPE_OUTPUT_PREFIX):
             # Without /outs/ data or with a non-numeric value the sensor is unavailable
-            value = valve_position({self._output_key: normalize_outputs(
-                room_data.get("ausgang")).get(self._output_key)})
+            value = valve_position({self._output_key: room_outputs(
+                room_data.get("ausgang"), self._relay_outputs).get(self._output_key)})
             self._attr_native_value = value
             self._has_value = value is not None
         elif self._sensor_type == SENSOR_TYPE_CONTROL_DEVIATION:
@@ -488,7 +491,7 @@ class ContromeSensor(CoordinatorEntity, SensorEntity):
             self._has_value = value is not None
         elif self._sensor_type == SENSOR_TYPE_VALVE:
             # Without /outs/ data (request failed) the sensor is unavailable
-            self._outputs = normalize_outputs(room_data.get("ausgang"))
+            self._outputs = room_outputs(room_data.get("ausgang"), self._relay_outputs)
             value = valve_position(self._outputs)
             self._attr_native_value = value
             self._has_value = value is not None

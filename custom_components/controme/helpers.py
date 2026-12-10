@@ -190,10 +190,22 @@ def is_return_sensor(description: Optional[str]) -> bool:
     """Return True if a sensor description names a return flow (Rücklauf) sensor."""
     if not description:
         return False
+    # Umlauts may come as letter plus combining mark
+    description = unicodedata.normalize("NFC", description)
     # The abbreviation "RL" is only matched as a separate word in capitals
     if re.search(r"\bRL\b", description):
         return True
-    return re.search(r"rücklauf|\breturn\b", description, re.IGNORECASE) is not None
+    if re.search(r"rücklauf|ruecklauf|\breturn\b", description, re.IGNORECASE):
+        return True
+    # Newer firmware names the return sensors after their kind ("Hülsenfühler Büro").
+    # A sleeve sensor that names the flow ("Vorlauf") is none, and one that names a quantity
+    # ("Hülsenfühler Temperatur ...") stays the further room sensor it was before
+    return (
+        re.search(r"hülsenfühler|huelsenfuehler", description, re.IGNORECASE) is not None
+        and re.search(r"vorlauf", description, re.IGNORECASE) is None
+        and ROOM_SENSOR_TEMPERATURE.search(description) is None
+        and ROOM_SENSOR_HUMIDITY.search(description) is None
+    )
 
 # Further room sensors are only created if their description clearly names the quantity
 ROOM_SENSOR_HUMIDITY = re.compile(r"feuchte|humid", re.IGNORECASE)
@@ -267,10 +279,27 @@ def normalize_outputs(ausgang: Any) -> Dict[str, Any]:
         outputs[stripped] = value
     return outputs
 
+def scale_relay_outputs(outputs: Dict[str, Any]) -> Dict[str, Any]:
+    """Return the outputs of a relay system in percent: 1 (on) becomes 100, the rest stays."""
+    return {key: 100 if to_float(value) == 1 else value for key, value in outputs.items()}
+
+def room_outputs(ausgang: Any, relay: bool) -> Dict[str, Any]:
+    """Return the outputs of a room with stripped keys, for relay systems in percent."""
+    outputs = normalize_outputs(ausgang)
+    return scale_relay_outputs(outputs) if relay else outputs
+
+def any_output_active(ausgang: Any) -> Optional[bool]:
+    """Return True if an output of the room is above 0, None without a numeric value."""
+    values = [to_float(value) for value in ausgang.values()] if isinstance(ausgang, dict) else []
+    values = [value for value in values if value is not None and math.isfinite(value)]
+    if not values:
+        return None
+    return any(value > 0 for value in values)
+
 def valve_position(outputs: Dict[str, Any]) -> Optional[float]:
     """Return the mean of the numeric output values (2 decimals), or None without any.
 
-    Booleans and non-numeric values are ignored. On relay systems the values are 0/1.
+    Booleans and non-numeric values are ignored. Relay systems report 0/1, see scale_relay_outputs.
     """
     values = [to_float(value) for value in outputs.values()]
     values = [value for value in values if value is not None and math.isfinite(value)]

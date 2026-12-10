@@ -22,6 +22,21 @@ set_temporary_temperature:
           step: 1
           unit_of_measurement: min
           mode: box
+set_permanent_temperature:
+  target:
+    entity:
+      integration: controme
+      domain: climate
+  fields:
+    temperature:
+      required: true
+      selector:
+        number:
+          min: 5
+          max: 30
+          step: 0.5
+          unit_of_measurement: "°C"
+          mode: box
 reset_temporary_temperature:
   target:
     entity:

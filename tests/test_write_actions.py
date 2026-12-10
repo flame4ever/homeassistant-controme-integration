@@ -268,7 +268,8 @@ def test_hvac_modes_only_reported_mode():
     assert entity._attr_hvac_modes == [HVACMode.HEAT]
     assert entity._attr_hvac_mode == HVACMode.HEAT
     assert entity._attr_supported_features == ha_stubs.ClimateEntityFeature.TARGET_TEMPERATURE
-    for betriebsart, mode in (("off", HVACMode.OFF), ("cooling", HVACMode.COOL), (1, HVACMode.COOL)):
+    for betriebsart, mode in (("off", HVACMode.OFF), ("cooling", HVACMode.COOL), (0, HVACMode.COOL),
+                              (1, HVACMode.OFF), (3, HVACMode.HEAT)):
         entity, _ = make_climate({"id": 13, "name": "R", "betriebsart": betriebsart})
         assert entity._attr_hvac_modes == [mode]
         assert entity._attr_hvac_mode == mode
@@ -343,7 +344,7 @@ def test_ziel_with_and_without_duration():
         assert SESSION.posts[0]["url"] == "http://controme.local/set/json/v1/1/ziel/13/"
         assert SESSION.posts[0]["data"] == {"ziel": "21.5", "duration": expected,
                                             "user": USER, "password": PASSWORD}
-        assert entity._attr_target_temperature == 21.5
+        assert entity._attr_native_target_temperature == 21.5
 
 
 # R8-03: optimistic value, refresh delayed by async_call_later, cancelled on removal
@@ -353,7 +354,7 @@ def test_ziel_delayed_refresh():
     entity, coordinator = make_climate()
     asyncio.run(entity.async_set_temporary_temperature(temperature=21.5, duration=5))
     # Optimistic value written at once, no immediate refresh
-    assert entity._attr_target_temperature == 21.5 and entity.writes == 1
+    assert entity._attr_native_target_temperature == 21.5 and entity.writes == 1
     assert coordinator.refreshes == 0
     assert [call["delay"] for call in ha_stubs.CALL_LATER] == [climate.DELAYED_REFRESH_SECONDS]
     assert climate.DELAYED_REFRESH_SECONDS == 10
@@ -430,7 +431,9 @@ def test_services_yaml_matches_schema():
     assert fields["duration"]["selector"]["number"]["max"] == 1440
     assert data["set_temporary_temperature"]["target"]["entity"] == {
         "integration": "controme", "domain": "climate"}
-    assert set(data) == {"set_temporary_temperature", "activate_scene", "reset_temporary_temperature"}
+    assert set(data) == {"set_temporary_temperature", "set_permanent_temperature", "activate_scene",
+                         "reset_temporary_temperature"}
+    assert set(data["set_permanent_temperature"]["fields"]) == {"temperature"}
     scene = data["activate_scene"]
     assert scene["target"]["entity"] == {"integration": "controme", "domain": "climate"}
     assert set(scene["fields"]) == {"scene_id", "duration"}
@@ -595,7 +598,9 @@ def test_activate_scene_registered():
     registry.clear()
     asyncio.run(integration.async_setup(None, {}))
     registered = {name: kwargs for _domain, name, kwargs in registry}
-    assert set(registered) == {"set_temporary_temperature", "activate_scene", "reset_temporary_temperature"}
+    assert set(registered) == {"set_temporary_temperature", "set_permanent_temperature", "activate_scene",
+                               "reset_temporary_temperature"}
+    assert registered["set_permanent_temperature"]["func"] == "async_set_permanent_temperature"
     assert registered["activate_scene"]["entity_domain"] == "climate"
     assert registered["activate_scene"]["func"] == "async_activate_scene"
     # No scene entity platform
@@ -714,7 +719,7 @@ def test_reset_with_perm_sends_exactly_one_soll():
         assert len(SESSION.posts) == 1
         assert SESSION.posts[0]["url"] == "http://controme.local/set/json/v1/1/soll/13/"
         assert SESSION.posts[0]["data"] == {"soll": expected, "user": USER, "password": PASSWORD}
-        assert entity._attr_target_temperature == float(expected)
+        assert entity._attr_native_target_temperature == float(expected)
         # Delayed refresh like after a temporary temperature
         assert [call["delay"] for call in ha_stubs.CALL_LATER] == [climate.DELAYED_REFRESH_SECONDS]
         assert coordinator.refreshes == 0
@@ -1085,7 +1090,7 @@ def test_panel_reset_allowed_room_one_call():
 def test_panel_keep_sends_the_running_value():
     hass = PanelHass([ROOM], attributes={"temperature": 21.5, "raise_until": "2026-11-04T12:00:00+00:00"})
     connection = panel_action(hass, websocket.websocket_panel_keep_temporary_temperature, KEEP_COMMAND)
-    assert hass.calls == [("climate", "set_temperature", {"entity_id": ROOM, "temperature": 21.5}, True, {"context_of": 8})]
+    assert hass.calls == [("controme", "set_permanent_temperature", {"entity_id": ROOM, "temperature": 21.5}, True, {"context_of": 8})]
     assert connection.results == [(8, None)]
 
 
@@ -1170,13 +1175,13 @@ def test_raise_without_duration_during_a_raise_keeps_the_previous_value():
     entity, _coordinator = raised_climate()
     asyncio.run(entity.async_set_temporary_temperature(22.0))
     assert entity.extra_state_attributes["raise_previous_target"] == 21.0
-    assert entity._attr_target_temperature == 22.0
+    assert entity._attr_native_target_temperature == 22.0
 
 
 def test_raise_value_stays_until_controme_had_time_to_report_it():
     entity, _coordinator = raised_climate()
     entity._update_from_data({"temperatur": 21.7, "solltemperatur": 21.0, "betriebsart": "Heating"})
-    assert entity._attr_target_temperature == 21.5
+    assert entity._attr_native_target_temperature == 21.5
 
 
 def test_raise_forgotten_when_controme_reports_another_value():
@@ -1213,7 +1218,7 @@ def test_reset_sends_the_previous_value_of_a_raise():
     assert len(SESSION.posts) == 1
     assert SESSION.posts[0]["data"] == {"soll": "21.0", "user": USER, "password": PASSWORD}
     assert "/soll/13/" in SESSION.posts[0]["url"]
-    assert entity._attr_target_temperature == 21.0
+    assert entity._attr_native_target_temperature == 21.0
     assert "raise_until" not in entity.extra_state_attributes
 
 
@@ -1322,7 +1327,7 @@ def test_schedule_due_and_next_switch():
 def test_schedule_switch_sets_the_permanent_target():
     reset()
     entity, coordinator, manager = scheduled_climate()
-    entity._attr_target_temperature = 19.0
+    entity._attr_native_target_temperature = 19.0
     manager.schedules[entity._attr_unique_id] = {"enabled": True, "days": schedule.validate_days(WEEK)}
     asyncio.run(manager._async_tick(datetime(2026, 12, 7, 5, 0, tzinfo=timezone.utc)))  # 06:00 local
     assert SESSION.posts[0]["url"] == "http://controme.local/set/json/v1/1/soll/13/"
@@ -1331,7 +1336,7 @@ def test_schedule_switch_sets_the_permanent_target():
     # Not due: nothing; the same value again: nothing
     reset()
     asyncio.run(manager._async_tick(datetime(2026, 12, 7, 5, 1, tzinfo=timezone.utc)))
-    entity._attr_target_temperature = 21.0
+    entity._attr_native_target_temperature = 21.0
     asyncio.run(manager._async_tick(datetime(2026, 12, 7, 5, 0, tzinfo=timezone.utc)))
     assert SESSION.posts == []
 
@@ -1356,7 +1361,7 @@ def test_schedule_skips_rooms_the_panel_may_not_change():
 def test_schedule_write_error_is_logged_not_raised():
     reset()
     entity, coordinator, manager = scheduled_climate()
-    entity._attr_target_temperature = 19.0
+    entity._attr_native_target_temperature = 19.0
     manager.schedules[entity._attr_unique_id] = {"enabled": True, "days": schedule.validate_days(WEEK)}
     SESSION.post_responses.append(FakeResponse(status=500, text="error"))
     asyncio.run(manager._async_tick(datetime(2026, 12, 7, 5, 0, tzinfo=timezone.utc)))
@@ -1496,18 +1501,18 @@ def test_failed_schedule_write_not_retried_after_another_target():
     entity, coordinator, manager = scheduled_climate()
     manager.schedules[entity._attr_unique_id] = {"enabled": True, "days": schedule.validate_days(WEEK)}
 
-    async def failing_write_while_user_sets_a_target(**kwargs):
+    async def failing_write_while_user_sets_a_target(temperature):
         entity._target_writes += 1  # the user's successful write lands in the meantime
         raise ha_stubs.HomeAssistantError("timeout")
 
-    entity.async_set_temperature = failing_write_while_user_sets_a_target
+    entity.async_set_permanent_temperature = failing_write_while_user_sets_a_target
     asyncio.run(entity._async_set_schedule_value(18.0))
     assert entity._schedule_return is None
     # Without another write in between the value is kept for the retry
-    async def failing_write(**kwargs):
+    async def failing_write(temperature):
         raise ha_stubs.HomeAssistantError("timeout")
 
-    entity.async_set_temperature = failing_write
+    entity.async_set_permanent_temperature = failing_write
     asyncio.run(entity._async_set_schedule_value(18.0))
     assert entity._schedule_return == 18.0
 

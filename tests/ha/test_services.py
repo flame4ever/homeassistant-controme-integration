@@ -36,6 +36,19 @@ def test_temperature_refused(value):
         services.validate_temperature(value)
 
 
+@pytest.mark.parametrize(("value", "expected"), [(5, 5.0), (30, 30.0), ("21.3", 21.3), (20.25, 20.25)])
+def test_temperature_range_accepts_values_off_the_grid(value, expected):
+    result = services.validate_temperature_range(value)
+    assert result == expected
+    assert isinstance(result, float)
+
+
+@pytest.mark.parametrize("value", [4.9, 30.1, "warm", None, True, [20], "nan"])
+def test_temperature_range_refused(value):
+    with pytest.raises(vol.Invalid, match="temperature must be"):
+        services.validate_temperature_range(value)
+
+
 @pytest.mark.parametrize(("value", "expected"), [(1, 1), (1440, 1440), ("90", 90), (30.0, 30)])
 def test_duration_accepted(value, expected):
     result = services.validate_duration(value)
@@ -64,9 +77,12 @@ def test_scene_id_refused(value):
 
 def test_services_yaml_describes_the_registered_fields():
     described = yaml.safe_load(SERVICES_YAML.read_text(encoding="utf-8"))
-    assert set(described) == {"set_temporary_temperature", "reset_temporary_temperature", "activate_scene"}
+    assert set(described) == {
+        "set_temporary_temperature", "set_permanent_temperature", "reset_temporary_temperature", "activate_scene",
+    }
     schemas = {
         "set_temporary_temperature": services.SET_TEMPORARY_TEMPERATURE_SCHEMA,
+        "set_permanent_temperature": services.SET_PERMANENT_TEMPERATURE_SCHEMA,
         "reset_temporary_temperature": services.RESET_TEMPORARY_TEMPERATURE_SCHEMA,
         "activate_scene": services.ACTIVATE_SCENE_SCHEMA,
     }

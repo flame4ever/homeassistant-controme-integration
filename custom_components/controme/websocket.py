@@ -24,6 +24,7 @@ from .const import (
     CONF_PANEL_WRITE_ENTITIES,
     DOMAIN,
     SERVICE_RESET_TEMPORARY_TEMPERATURE,
+    SERVICE_SET_PERMANENT_TEMPERATURE,
     SERVICE_SET_TEMPORARY_TEMPERATURE,
 )
 from .schedule import validate_days
@@ -177,9 +178,10 @@ async def websocket_panel_keep_temporary_temperature(
     if msg[ATTR_TEMPERATURE] != temperature:
         _LOGGER.debug("Panel write refused, the value changed since the confirmation: %s", entity_id)
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key="panel_value_changed")
+    # Not climate.set_temperature: with the option "temporary" it would start a new temporary value
     await hass.services.async_call(
-        CLIMATE_DOMAIN,
-        "set_temperature",
+        DOMAIN,
+        SERVICE_SET_PERMANENT_TEMPERATURE,
         {ATTR_ENTITY_ID: entity_id, ATTR_TEMPERATURE: temperature},
         blocking=True,
         context=connection.context(msg),
