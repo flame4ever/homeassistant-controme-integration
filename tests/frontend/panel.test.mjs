@@ -921,5 +921,8 @@ test("history: the player stays at the top while the rooms scroll", () => {
   // The scrolling area is .main; no element between it and the strip may clip or scroll
   assert.ok(/\.main \{[^}]*overflow-y: auto;/.test(source));
   assert.ok(!/\.page-timelapse \{[^}]*overflow/.test(source));
+  // A room name that gets the keyboard focus is scrolled to below the strip (97 px, 156 px when the player wraps)
+  assert.ok(/\.tl-card-open \{[^}]*scroll-margin-top: 112px;/.test(source));
+  assert.ok(/\.player \{ height: auto;[^}]*\}\n  \.tl-card-open \{ scroll-margin-top: 172px; \}/.test(source));
 });
 

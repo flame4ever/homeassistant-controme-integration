@@ -1454,7 +1454,8 @@ const TIMELAPSE_CSS = `
   color: var(--text);
 }
 .pro-open { width: 100%; text-align: left; border-radius: 8px; }
-.tl-card-open { display: block; max-width: 100%; text-align: left; }
+/* Keyboard focus scrolls a room name into view below the fixed player, not behind it */
+.tl-card-open { display: block; max-width: 100%; text-align: left; scroll-margin-top: 112px; }
 .tl-card.is-heating { background: var(--tint-heat); }
 .tl-card.is-cooling { background: var(--tint-cool); }
 .legend-heating, .legend-cooling { width: 14px; height: 10px; border-radius: 3px; border: 1px solid var(--line); }
@@ -1605,6 +1606,7 @@ const TIMELAPSE_CSS = `
 @container (max-width: 639px) {
   .tl-grid { grid-template-columns: minmax(0, 1fr); }
   .player { height: auto; flex-wrap: wrap; padding: 10px; }
+  .tl-card-open { scroll-margin-top: 172px; }
   .player-time { flex: 1 1 auto; }
   .player-chart { flex: 1 1 100%; margin-top: 8px; }
   .tl-head { flex-direction: column; align-items: stretch; gap: 10px; }
