@@ -25,10 +25,21 @@ MAX_STALE_THRESHOLD: Final = 1440
 # an empty list = everything is read only
 CONF_PANEL_WRITE_ENTITIES: Final = "panel_write_entities"
 
+# Option: what climate.set_temperature sends, the permanent target ("soll", the default)
+# or a temporary one ("ziel")
+CONF_SET_TEMPERATURE_MODE: Final = "set_temperature_mode"
+SET_TEMPERATURE_PERMANENT: Final = "permanent"
+SET_TEMPERATURE_TEMPORARY: Final = "temporary"
+# Option: minutes such a temporary target lasts. Missing = the default duration of Controme
+CONF_TEMPORARY_DURATION: Final = "temporary_duration"
+# Option: the outputs are relays that report 0/1, shown as 0/100 %
+CONF_RELAY_OUTPUTS: Final = "relay_outputs"
+
 # Entity services of the climate entities
 SERVICE_SET_TEMPORARY_TEMPERATURE: Final = "set_temporary_temperature"
 SERVICE_ACTIVATE_SCENE: Final = "activate_scene"
 SERVICE_RESET_TEMPORARY_TEMPERATURE: Final = "reset_temporary_temperature"
+SERVICE_SET_PERMANENT_TEMPERATURE: Final = "set_permanent_temperature"
 ATTR_DURATION: Final = "duration"
 ATTR_SCENE_ID: Final = "scene_id"
 # Same limits as the climate entities

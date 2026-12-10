@@ -1,11 +1,13 @@
-"""Transmission monitoring on the hub: the problem sensor and its two sensors (entity.py)."""
+"""Binary sensors: transmission monitoring on the hub (entity.py) and "valve open" per room."""
 from datetime import timedelta
 
 import pytest
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
-from .conftest import refresh, room, set_transmissions, setup_entry, stamp
+from homeassistant.helpers import entity_registry as er
+
+from .conftest import outs, refresh, room, set_transmissions, setup_entry, stamp
 
 PROBLEM = "binary_sensor.controme_transmission_problem"
 STALE = "sensor.controme_stale_sensors"
@@ -165,3 +167,62 @@ async def test_stays_available_and_ages_while_controme_does_not_answer(hass, ent
     await _pass(hass, freezer, 6)
     assert hass.states.get(PROBLEM).state == "on"
     assert hass.states.get(STALE).state == str(_sensor_count(temps))
+
+
+# --- valve open -----------------------------------------------------------------------
+
+VALVE_OPEN = "binary_sensor.controme_room_10_valve_open"
+
+
+async def test_valve_open(hass, entry, controme):
+    controme.set("outs", json=outs({(1, 10): {" 12": 1, "13": 0}}))
+    await setup_entry(hass, entry)
+
+    state = hass.states.get(VALVE_OPEN)
+    assert state.state == "on"
+    assert state.attributes["device_class"] == "opening"
+    registered = er.async_get(hass).async_get(VALVE_OPEN)
+    assert registered.unique_id == "1_1_10_valve_open"
+    assert registered.disabled_by is None
+    # On the device of its room, next to the climate entity
+    assert registered.device_id == er.async_get(hass).async_get("climate.controme_room_10").device_id
+    # Rooms without outputs have none
+    assert hass.states.get("binary_sensor.controme_room_11_valve_open") is None
+
+    controme.set("outs", json=outs({(1, 10): {" 12": 0, "13": 0}}))
+    await refresh(hass, entry)
+    assert hass.states.get(VALVE_OPEN).state == "off"
+
+    # A valve position in percent counts as open too
+    controme.set("outs", json=outs({(1, 10): {" 12": 0, "13": 37}}))
+    await refresh(hass, entry)
+    assert hass.states.get(VALVE_OPEN).state == "on"
+
+
+@pytest.mark.parametrize("answer", [{"status": 500}, {"json": outs({(1, 10): {"12": "open"}})}])
+async def test_valve_open_without_a_value(hass, entry, controme, answer):
+    controme.set("outs", json=outs({(1, 10): {"12": 1}}))
+    await setup_entry(hass, entry)
+    controme.set("outs", **answer)
+    await refresh(hass, entry)
+    assert hass.states.get(VALVE_OPEN).state == "unavailable"
+
+
+async def test_valve_open_for_outputs_that_come_later(hass, loaded_entry, controme):
+    assert hass.states.get(VALVE_OPEN) is None
+    controme.set("outs", json=outs({(1, 10): {"12": 0}, (1, 11): {"3": 1}}))
+    await refresh(hass, loaded_entry)
+    assert hass.states.get(VALVE_OPEN).state == "off"
+    assert hass.states.get("binary_sensor.controme_room_11_valve_open").state == "on"
+    # Another update adds nothing twice
+    await refresh(hass, loaded_entry)
+    assert len(hass.states.async_entity_ids("binary_sensor")) == 3
+
+
+async def test_valve_open_room_that_is_no_longer_reported(hass, entry, controme, temps):
+    controme.set("outs", json=outs({(1, 10): {"12": 1}}))
+    await setup_entry(hass, entry)
+    temps[:] = [floor for floor in temps if all(candidate.get("id") != 10 for candidate in floor["raeume"])]
+    controme.set("temps", json=temps)
+    await refresh(hass, entry)
+    assert hass.states.get(VALVE_OPEN).state == "unavailable"

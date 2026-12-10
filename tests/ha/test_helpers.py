@@ -112,10 +112,36 @@ def test_outputs():
     ("description", "expected"),
     [("Rücklauf Bad", True), ("RÜCKLAUF", True), ("Galerie RL", True), ("RL Küche", True),
      ("Return Kitchen", True), ("return", True), ("Girl", False), ("rl", False), ("Returned", False),
-     ("Vorlauf", False), ("", False), (None, False)],
+     ("Vorlauf", False), ("", False), (None, False),
+     # Written without umlauts, and the name of the sensor kind newer firmware uses
+     ("Ruecklauf Bad", True), ("Hülsenfühler Büro", True), ("HÜLSENFÜHLER", True),
+     ("Huelsenfuehler Bad", True), ("Hu\u0308lsenfu\u0308hler Bad", True), ("Ru\u0308cklauf", True),
+     ("Hülsenfühler Vorlauf", False), ("Hülse", False), ("Fühler Büro", False)],
 )
 def test_is_return_sensor(description, expected):
     assert helpers.is_return_sensor(description) is expected
+
+
+def test_relay_outputs_in_percent():
+    assert helpers.scale_relay_outputs({"4": 1, "5": 0, "6": "1", "7": 1.0}) == {"4": 100, "5": 0, "6": 100, "7": 100}
+    # Only "on" is scaled; other values, booleans and text stay as they are
+    assert helpers.scale_relay_outputs({"1": 50, "2": True, "3": "open", "4": None, "5": 0.5}) == {
+        "1": 50, "2": True, "3": "open", "4": None, "5": 0.5,
+    }
+    assert helpers.room_outputs({" 4": 1, "5": 0}, True) == {"4": 100, "5": 0}
+    assert helpers.room_outputs({" 4": 1, "5": 0}, False) == {"4": 1, "5": 0}
+    assert helpers.room_outputs(None, True) == {}
+    assert helpers.valve_position(helpers.room_outputs({"4": 1, "5": 0}, True)) == 50.0
+
+
+@pytest.mark.parametrize(
+    ("ausgang", "expected"),
+    [({"4": 1}, True), ({"4": 0, "5": 37}, True), ({"4": "1"}, True), ({"4": 0, "5": 0.0}, False),
+     ({"4": 0, "5": "open"}, False), ({"4": "open"}, None), ({"4": True}, None), ({"4": "nan"}, None),
+     ({}, None), (None, None), ([1], None)],
+)
+def test_any_output_active(ausgang, expected):
+    assert helpers.any_output_active(ausgang) is expected
 
 
 @pytest.mark.parametrize(

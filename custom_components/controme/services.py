@@ -12,6 +12,7 @@ from .const import (
     SERVICE_SET_TEMPORARY_TEMPERATURE,
     SERVICE_ACTIVATE_SCENE,
     SERVICE_RESET_TEMPORARY_TEMPERATURE,
+    SERVICE_SET_PERMANENT_TEMPERATURE,
     ATTR_DURATION,
     ATTR_SCENE_ID,
     MIN_TEMPERATURE,
@@ -22,8 +23,8 @@ from .const import (
 )
 
 
-def validate_temperature(value: Any) -> float:
-    """Return the temperature as float if it is within 5-30 and a multiple of 0.5."""
+def validate_temperature_range(value: Any) -> float:
+    """Return the temperature as float if it is within 5-30, like climate.set_temperature."""
     if isinstance(value, bool):
         raise vol.Invalid("temperature must be a number")
     try:
@@ -32,6 +33,12 @@ def validate_temperature(value: Any) -> float:
         raise vol.Invalid("temperature must be a number") from err
     if not MIN_TEMPERATURE <= temperature <= MAX_TEMPERATURE:
         raise vol.Invalid(f"temperature must be between {MIN_TEMPERATURE} and {MAX_TEMPERATURE}")
+    return temperature
+
+
+def validate_temperature(value: Any) -> float:
+    """Return the temperature as float if it is within 5-30 and a multiple of 0.5."""
+    temperature = validate_temperature_range(value)
     if (temperature / TEMPERATURE_STEP) % 1:
         raise vol.Invalid(f"temperature must be a multiple of {TEMPERATURE_STEP}")
     return temperature
@@ -74,6 +81,11 @@ ACTIVATE_SCENE_SCHEMA = {
     vol.Optional(ATTR_DURATION): validate_duration,
 }
 
+# Any value climate.set_temperature takes, so that a value set elsewhere can be kept
+SET_PERMANENT_TEMPERATURE_SCHEMA = {
+    vol.Required(ATTR_TEMPERATURE): validate_temperature_range,
+}
+
 # No fields: the permanent target temperature reported by Controme is sent again
 RESET_TEMPORARY_TEMPERATURE_SCHEMA: dict = {}
 
@@ -104,4 +116,12 @@ def async_setup_services(hass: HomeAssistant) -> None:
         entity_domain=CLIMATE_DOMAIN,
         schema=RESET_TEMPORARY_TEMPERATURE_SCHEMA,
         func="async_reset_temporary_temperature",
+    )
+    service.async_register_platform_entity_service(
+        hass,
+        DOMAIN,
+        SERVICE_SET_PERMANENT_TEMPERATURE,
+        entity_domain=CLIMATE_DOMAIN,
+        schema=SET_PERMANENT_TEMPERATURE_SCHEMA,
+        func="async_set_permanent_temperature",
     )

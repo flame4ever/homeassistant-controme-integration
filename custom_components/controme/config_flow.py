@@ -14,6 +14,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     EntitySelector,
     EntitySelectorConfig,
     NumberSelector,
@@ -36,6 +37,13 @@ from .const import (
     DEFAULT_HAUS_ID,
     CONF_STALE_THRESHOLD,
     CONF_PANEL_WRITE_ENTITIES,
+    CONF_RELAY_OUTPUTS,
+    CONF_SET_TEMPERATURE_MODE,
+    CONF_TEMPORARY_DURATION,
+    SET_TEMPERATURE_PERMANENT,
+    SET_TEMPERATURE_TEMPORARY,
+    MIN_DURATION,
+    MAX_DURATION,
     MIN_STALE_THRESHOLD,
     MAX_STALE_THRESHOLD,
 )
@@ -447,10 +455,13 @@ class ContromeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self._show_step_form("select_system")
 
 class ContromeOptionsFlow(config_entries.OptionsFlowWithReload):
-    """Handle the Controme options (stale sensor threshold, panel allowlist), saving reloads."""
+    """Handle the Controme options, saving reloads.
+
+    Stale sensor threshold, panel allowlist, what climate.set_temperature sets and relay outputs.
+    """
 
     async def async_step_init(self, user_input: Optional[dict[str, Any]] = None) -> ConfigFlowResult:
-        """Manage the stale sensor threshold and the rooms the panel may write to."""
+        """Show and store the options."""
         if user_input is not None:
             # The number selector returns a float, the threshold is stored in whole minutes.
             # The selector returns entity IDs, stored are the registry IDs of this entry's rooms
@@ -458,6 +469,14 @@ class ContromeOptionsFlow(config_entries.OptionsFlowWithReload):
             rooms = self._climate_entries()
             chosen = [room.id for room in rooms if room.entity_id in selected]
             data: dict[str, Any] = {CONF_STALE_THRESHOLD: int(user_input[CONF_STALE_THRESHOLD])}
+            # Only what differs from the default is stored
+            if user_input.get(CONF_SET_TEMPERATURE_MODE) == SET_TEMPERATURE_TEMPORARY:
+                data[CONF_SET_TEMPERATURE_MODE] = SET_TEMPERATURE_TEMPORARY
+                # Without a duration Controme uses its default duration
+                if user_input.get(CONF_TEMPORARY_DURATION) is not None:
+                    data[CONF_TEMPORARY_DURATION] = int(user_input[CONF_TEMPORARY_DURATION])
+            if user_input.get(CONF_RELAY_OUTPUTS):
+                data[CONF_RELAY_OUTPUTS] = True
             # Disabled rooms cannot be chosen, they count here so that they are not released unseen
             total = len(self._climate_entries(include_disabled=True))
             previous = self.config_entry.options.get(CONF_PANEL_WRITE_ENTITIES)
@@ -505,6 +524,37 @@ class ContromeOptionsFlow(config_entries.OptionsFlowWithReload):
                         include_entities=[room.entity_id for room in rooms],
                     )
                 ),
+                vol.Required(
+                    CONF_SET_TEMPERATURE_MODE,
+                    default=(
+                        SET_TEMPERATURE_TEMPORARY
+                        if self.config_entry.options.get(CONF_SET_TEMPERATURE_MODE) == SET_TEMPERATURE_TEMPORARY
+                        else SET_TEMPERATURE_PERMANENT
+                    ),
+                ): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[SET_TEMPERATURE_PERMANENT, SET_TEMPERATURE_TEMPORARY],
+                        translation_key=CONF_SET_TEMPERATURE_MODE,
+                        mode=SelectSelectorMode.LIST,
+                    )
+                ),
+                # Left empty, Controme uses its default duration
+                vol.Optional(
+                    CONF_TEMPORARY_DURATION,
+                    description={"suggested_value": self.config_entry.options.get(CONF_TEMPORARY_DURATION)},
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=MIN_DURATION,
+                        max=MAX_DURATION,
+                        step=1,
+                        unit_of_measurement="min",
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_RELAY_OUTPUTS,
+                    default=bool(self.config_entry.options.get(CONF_RELAY_OUTPUTS)),
+                ): BooleanSelector(),
             }),
         )
 

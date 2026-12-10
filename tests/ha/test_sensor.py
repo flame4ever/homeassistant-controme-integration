@@ -170,6 +170,7 @@ async def test_return_sensor(hass, loaded_entry, temps):
 @pytest.mark.parametrize(
     ("description", "is_return"),
     [("Rücklauf Bad", True), ("Galerie RL", True), ("Return kitchen", True), ("rücklauf", True),
+     ("Hülsenfühler Room 11", True), ("Hülsenfühler Vorlauf", False),
      ("Vorlauf", False), ("Girl", False), ("Returning", False), (None, False)],
 )
 async def test_return_sensor_by_description(hass, entry, controme, temps, description, is_return):
@@ -377,3 +378,41 @@ async def test_scenes_sensor_while_the_list_was_never_read(hass, entry, controme
     state = hass.states.get("sensor.controme_scenes")
     assert state.state == "unknown"
     assert state.attributes["scenes"] == []
+
+
+async def test_sleeve_sensor_is_a_return_sensor(hass, entry, controme, temps):
+    """Newer firmware describes the return sensors as "Hülsenfühler <room>" (issue 38)."""
+    sensor = room(temps, 11)["sensoren"][1]
+    sensor["beschreibung"] = "Hülsenfühler Room 11"
+    await setup_entry(hass, entry)
+    state = hass.states.get("sensor.controme_room_11_return")
+    assert state.state == "34.31"
+    assert "Hülsenfühler Room 11" in state.name
+    assert state.attributes["device_class"] == "temperature"
+    registered = er.async_get(hass).async_get("sensor.controme_room_11_return")
+    assert registered.unique_id == f"1_1_11_return_{sensor['name']}"
+    # Not a second time as further room sensor
+    assert len([entity_id for entity_id in hass.states.async_entity_ids("sensor") if "room_11" in entity_id
+                and sensor["name"][-2:] in entity_id]) == 0
+
+
+@pytest.mark.parametrize(
+    ("options", "valve", "on", "off", "attribute"),
+    [
+        ({"relay_outputs": True}, "50.0", "100.0", "0.0", {"12": 100, "13": 0}),
+        ({}, "0.5", "1.0", "0.0", {"12": 1, "13": 0}),
+    ],
+)
+async def test_relay_outputs_option(hass, entry, controme, options, valve, on, off, attribute):
+    controme.set("outs", json=outs({(1, 10): {" 12": 1, "13": 0}}))
+    hass.config_entries.async_update_entry(entry, options=options)
+    await setup_entry(hass, entry)
+    assert _state(hass, VALVE) == valve
+    assert hass.states.get(VALVE).attributes["outputs"] == attribute
+    assert _state(hass, "sensor.controme_room_10_output_12") == on
+    assert _state(hass, "sensor.controme_room_10_output_13") == off
+
+    # Values in percent are not touched by the option
+    controme.set("outs", json=outs({(1, 10): {" 12": 40, "13": 0}}))
+    await refresh(hass, entry)
+    assert _state(hass, VALVE) == "20.0"

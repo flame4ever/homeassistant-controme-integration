@@ -41,8 +41,8 @@ from .helpers import (
     floor_info,
     is_synthetic_room,
     iter_rooms,
-    normalize_outputs,
     parse_mode_end,
+    room_outputs,
     room_labels,
     scenes_for_room,
     to_float,
@@ -54,6 +54,10 @@ from .const import (
     CONF_HAUS_ID,
     CONF_USER,
     CONF_PASSWORD,
+    CONF_RELAY_OUTPUTS,
+    CONF_SET_TEMPERATURE_MODE,
+    CONF_TEMPORARY_DURATION,
+    SET_TEMPERATURE_TEMPORARY,
     MIN_TEMPERATURE,
     MAX_TEMPERATURE,
     TEMPERATURE_STEP,
@@ -67,17 +71,23 @@ DELAYED_REFRESH_SECONDS = 10
 # A running raise only counts as ended by another value after Controme had this long to report it
 RAISE_REPORT_SECONDS = 30
 
+# Home Assistant 2026.11 renamed the temperature attributes of climate entities to
+# "native_..."; the old names stop working in 2027.11. Older versions only read the old ones
+NATIVE_TEMPERATURES = hasattr(ClimateEntity, "native_temperature_unit")
+
 # Controme documents "heating", "cooling", "off" and "on"; some firmwares report
-# capitalized strings ("Heating") or integers (0 = off, 1 = cooling, 2 = heating).
-# The integer mapping comes from issue #22 and is not documented by Controme.
+# capitalized strings ("Heating") or integers. Controme does not document the integers,
+# they follow the IP-Symcon module: 0 = cooling, 1 = off, 2 = heating, 3 = on. This order
+# also explains the swap of "off" and "cooling" when writing that issue #22 describes.
 BETRIEBSART_TO_HVAC_MODE = {
     "heating": HVACMode.HEAT,
     "on": HVACMode.HEAT,
     "cooling": HVACMode.COOL,
     "off": HVACMode.OFF,
-    0: HVACMode.OFF,
-    1: HVACMode.COOL,
+    0: HVACMode.COOL,
+    1: HVACMode.OFF,
     2: HVACMode.HEAT,
+    3: HVACMode.HEAT,
 }
 
 def betriebsart_to_hvac_mode(betriebsart: Any) -> HVACMode:
@@ -153,7 +163,21 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
     _attr_has_entity_name = True
     # The entity takes the name of its room device
     _attr_name = None
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+    if not NATIVE_TEMPERATURES:
+        # Home Assistant before 2026.11 reads the temperatures under the old names
+        _attr_temperature_unit = UnitOfTemperature.CELSIUS
+
+        @property
+        def current_temperature(self) -> float | None:
+            """Return the current temperature."""
+            return self._attr_native_current_temperature
+
+        @property
+        def target_temperature(self) -> float | None:
+            """Return the target temperature."""
+            return self._attr_native_target_temperature
+
     _attr_target_temperature_step = TEMPERATURE_STEP
     _attr_min_temp = MIN_TEMPERATURE
     _attr_max_temp = MAX_TEMPERATURE
@@ -181,6 +205,12 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
         self._user = config_entry.data[CONF_USER]
         self._password = config_entry.data[CONF_PASSWORD]
         self._entry_id = config_entry.entry_id
+        options = config_entry.options
+        # climate.set_temperature sets a temporary target instead of the permanent one
+        self._set_temporary = options.get(CONF_SET_TEMPERATURE_MODE) == SET_TEMPERATURE_TEMPORARY
+        # Its duration in minutes, None = the default duration of Controme
+        self._temporary_duration = options.get(CONF_TEMPORARY_DURATION)
+        self._relay_outputs = bool(options.get(CONF_RELAY_OUTPUTS))
         self._attr_unique_id = f"{config_entry.data[CONF_HAUS_ID]}_{self._floor_id}_{self._room_id}_climate"
         self.entity_id = f"climate.controme_{slugify(room_name)}"
         # Floors without rooms and rooms without ID have no real room ID to send to
@@ -200,8 +230,8 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
 
     def _update_from_data(self, data):
         """Update attrs from data."""
-        self._attr_current_temperature = to_float(data.get("temperatur"))
-        self._attr_target_temperature = to_float(data.get("solltemperatur"))
+        self._attr_native_current_temperature = to_float(data.get("temperatur"))
+        self._attr_native_target_temperature = to_float(data.get("solltemperatur"))
         self._attr_current_humidity = to_float(data.get("luftfeuchte"))
         # Only the current mode is offered, as it cannot be switched from Home Assistant
         self._attr_hvac_mode = betriebsart_to_hvac_mode(data.get("betriebsart"))
@@ -214,13 +244,13 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
 
     def _sync_raise(self) -> None:
         """Forget a raise once Controme reports another value (ended early or changed elsewhere)."""
-        if self._raise is None or self._attr_target_temperature == self._raise["temperature"]:
+        if self._raise is None or self._attr_native_target_temperature == self._raise["temperature"]:
             return
         if dt_util.utcnow() - self._raise["since"] >= timedelta(seconds=RAISE_REPORT_SECONDS):
             self._raise = None
         else:
             # Controme has not reported the raise yet, keeping and renewing need its value
-            self._attr_target_temperature = self._raise["temperature"]
+            self._attr_native_target_temperature = self._raise["temperature"]
 
     def _panel_attributes_from_data(self, data) -> dict[str, Any]:
         """Return the room description for the dashboard panel, leaving out what is unknown."""
@@ -234,7 +264,7 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
         if room_icon is not None:
             attributes["room_icon"] = room_icon
         # Only if /outs/ reported outputs for this room
-        outputs = normalize_outputs(data.get("ausgang"))
+        outputs = room_outputs(data.get("ausgang"), self._relay_outputs)
         if outputs:
             attributes["outputs"] = outputs
         return attributes
@@ -303,7 +333,7 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
         if manager is None or not manager.may_switch(self._attr_unique_id, self.entity_id):
             _LOGGER.debug("Schedule value %s for room %s dropped, the schedule may not switch it", temperature, self._room_id)
             return
-        if temperature == self._attr_target_temperature:
+        if temperature == self._attr_native_target_temperature:
             return
         _LOGGER.debug("Temporary value of room %s ended, setting the schedule value %s", self._room_id, temperature)
         self._schedule_task = self.hass.async_create_task(self._async_set_schedule_value(temperature))
@@ -312,7 +342,7 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
         """Write a switching point as permanent target; after an error it is tried again with the next update."""
         writes = self._target_writes
         try:
-            await self.async_set_temperature(**{ATTR_TEMPERATURE: temperature})
+            await self.async_set_permanent_temperature(temperature)
             self._schedule_retrying = False
         except HomeAssistantError as err:
             # Warn once, the retries with every update only at debug level
@@ -355,9 +385,9 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
             self._schedule_return = temperature
             self.async_write_ha_state()
             return
-        if temperature == self._attr_target_temperature:
+        if temperature == self._attr_native_target_temperature:
             return
-        await self.async_set_temperature(**{ATTR_TEMPERATURE: temperature})
+        await self.async_set_permanent_temperature(temperature)
 
     @property
     def available(self) -> bool:
@@ -435,11 +465,24 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
             )
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
-        """Set new target temperature."""
+        """Set new target temperature (climate.set_temperature).
+
+        The permanent target, or with the option "temporary" a temporary one.
+        """
         temperature = kwargs.get(ATTR_TEMPERATURE)
         if temperature is None:
             return
+        if self._set_temporary:
+            await self.async_set_temporary_temperature(temperature, self._temporary_duration)
+            return
+        await self.async_set_permanent_temperature(temperature)
 
+    async def async_set_permanent_temperature(self, temperature: float) -> None:
+        """Set the permanent target temperature (service controme.set_permanent_temperature).
+
+        This ends a temporary value. The schedule and "keep" of the panel use it too,
+        whatever the option for climate.set_temperature says.
+        """
         self._check_real_room()
 
         await self._async_write(
@@ -448,7 +491,7 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
         )
 
         # Set local value immediately for responsive UI
-        self._attr_target_temperature = temperature
+        self._attr_native_target_temperature = temperature
         self._target_writes += 1
         self._raise = None
         # A new permanent target replaces a remembered switching point
@@ -468,7 +511,7 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
         self._check_entry_loaded()
         self._check_real_room()
         # A new raise during a running one still returns to the value before the first one
-        previous = self._raise["previous"] if self._raise else self._attr_target_temperature
+        previous = self._raise["previous"] if self._raise else self._attr_native_target_temperature
         await self._async_write(
             room_write_url(self._base_url, self._house_id, "ziel", self._room_id),
             {
@@ -491,7 +534,7 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
         }
         # Show the value right away; Controme reports it only after a few seconds,
         # an immediate refresh would jump back to the old value
-        self._attr_target_temperature = temperature
+        self._attr_native_target_temperature = temperature
         self.async_write_ha_state()
         self._schedule_delayed_refresh()
 
@@ -527,7 +570,7 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
             {"soll": str(permanent)},
         )
         # Controme reports the end of the temporary value only after some seconds
-        self._attr_target_temperature = permanent
+        self._attr_native_target_temperature = permanent
         self._raise = None
         self._schedule_return = None
         self.async_write_ha_state()
@@ -661,7 +704,7 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
             until = datetime.fromisoformat(data.get("until"))
         except (TypeError, ValueError):
             return
-        if temperature is None or previous is None or temperature != self._attr_target_temperature:
+        if temperature is None or previous is None or temperature != self._attr_native_target_temperature:
             return
         self._raise = {"temperature": temperature, "previous": previous, "until": until, "since": dt_util.utcnow()}
         self.async_write_ha_state()

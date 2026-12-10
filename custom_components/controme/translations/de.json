@@ -102,14 +102,20 @@
         "step": {
             "init": {
                 "title": "Controme Optionen",
-                "description": "Einstellungen für die Überwachung der Übertragung der Controme Sensoren und für das Dashboard-Panel.",
+                "description": "Einstellungen für die Übertragungsüberwachung der Controme-Sensoren, das Dashboard-Panel, das Thermostat und die Ausgänge.",
                 "data": {
                     "stale_threshold": "Schwelle für veraltete Sensoren",
-                    "panel_write_entities": "Räume, die das Panel ändern darf"
+                    "panel_write_entities": "Räume, die das Panel ändern darf",
+                    "set_temperature_mode": "Temperatur am Thermostat einstellen",
+                    "temporary_duration": "Dauer des temporären Sollwerts",
+                    "relay_outputs": "Relais-Ausgänge (an/aus)"
                 },
                 "data_description": {
                     "stale_threshold": "Minuten ohne Übertragung, nach denen ein Sensor als veraltet gilt (mindestens 5, höchstens 1440, Standard 15).",
-                    "panel_write_entities": "Standardmäßig sind alle Räume ausgewählt. Nur die ausgewählten Räume lassen sich im Dashboard-Panel ändern (kurzzeitig anheben, Zeitprogramm), alle anderen sind nur lesbar. Das schützt nur das Panel: Dienste, Automationen und andere Karten werden nicht eingeschränkt, und es ist keine Benutzerrechteverwaltung. Eine umbenannte Entität bleibt auf dieser Liste."
+                    "panel_write_entities": "Standardmäßig sind alle Räume ausgewählt. Nur die ausgewählten Räume lassen sich im Dashboard-Panel ändern (kurzzeitig anheben, Zeitprogramm), alle anderen sind nur lesbar. Das schützt nur das Panel: Dienste, Automationen und andere Karten werden nicht eingeschränkt, und es ist keine Benutzerrechteverwaltung. Eine umbenannte Entität bleibt auf dieser Liste.",
+                    "set_temperature_mode": "Was climate.set_temperature (Thermostat-Karte, Automationen, Sprachassistenten) setzt. Dauerhaft ändert wie bisher den Sollwert der aktiven Controme-Temperaturszene. Temporär setzt einen temporären Sollwert, den Controme von selbst beendet, sodass die Szenen und Heizprogramme von Controme unverändert bleiben; controme.reset_temporary_temperature beendet ihn vorzeitig, controme.set_permanent_temperature setzt weiterhin den dauerhaften Sollwert. Das Wochenprogramm des Panels setzt immer den dauerhaften Sollwert.",
+                    "temporary_duration": "Minuten, die eine am Thermostat eingestellte Temperatur gilt (1-1440), nur bei \"Temporär\". Bleibt das Feld leer, verwendet Controme seine eigene Standarddauer; das Panel kann dann nicht anzeigen, wann der Wert endet.",
+                    "relay_outputs": "Einschalten, wenn die Anlage die Ventile über Relais schaltet (Controme Smart mit Relais-Gateway). Controme meldet die Ausgänge dann als 0 und 1; mit dieser Option zeigen Ventilstellung und Ausgänge 0 % und 100 %. Bei Anlagen, die die Ventilstellung in Prozent melden, ausgeschaltet lassen."
                 }
             }
         }
@@ -119,6 +125,12 @@
             "options": {
                 "auto": "Automatisch nach Controme-Systemen im Netzwerk suchen",
                 "manual": "IP-Adresse und Zugangsdaten manuell eingeben"
+            }
+        },
+        "set_temperature_mode": {
+            "options": {
+                "permanent": "Dauerhaft (Sollwert der aktiven Szene)",
+                "temporary": "Temporär (Controme kehrt von selbst zu seinem Sollwert zurück)"
             }
         }
     },
@@ -167,6 +179,9 @@
         "binary_sensor": {
             "transmission_problem": {
                 "name": "Übertragungsproblem"
+            },
+            "valve_open": {
+                "name": "Ventil offen"
             }
         }
     },
@@ -182,6 +197,16 @@
                 "duration": {
                     "name": "Dauer",
                     "description": "Ungefähre Dauer in Minuten (1-1440). Ohne Dauer verwendet Controme seine Standarddauer."
+                }
+            }
+        },
+        "set_permanent_temperature": {
+            "name": "Dauerhafte Temperatur setzen",
+            "description": "Setzt die dauerhafte Solltemperatur der ausgewählten Controme-Räume, jeden Raum einzeln, und beendet einen temporären Wert. Entspricht climate.set_temperature mit den Standardoptionen; gedacht für den Fall, dass die Option \"Temperatur am Thermostat einstellen\" auf temporär steht.",
+            "fields": {
+                "temperature": {
+                    "name": "Temperatur",
+                    "description": "Dauerhafte Solltemperatur (5-30 °C)."
                 }
             }
         },
