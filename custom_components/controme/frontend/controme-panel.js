@@ -573,6 +573,12 @@ export function collectRooms(hass) {
   });
 }
 
+/** The rooms the panel shows: without the ones hidden in the options of the integration. */
+export function visibleRooms(rooms, hidden) {
+  if (!hidden || !hidden.size) return rooms;
+  return rooms.filter((room) => !hidden.has(room.climateId));
+}
+
 const naturalCompare = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true });
 
 /** Group rooms by floor in the order of /temps/, the rooms of a floor by their ID. */
@@ -609,6 +615,7 @@ const TEXTS = {
     home: "Home Assistant",
     loading: "Daten werden geladen …",
     noRooms: "Keine Controme-Räume gefunden.",
+    allHidden: "Alle Räume sind in den Optionen der Integration ausgeblendet.",
     current: "Aktuell",
     target: "Ziel",
     expand: "Karte aufklappen",
@@ -727,6 +734,7 @@ const TEXTS = {
     home: "Home Assistant",
     loading: "Loading data …",
     noRooms: "No Controme rooms found.",
+    allHidden: "All rooms are hidden in the options of the integration.",
     current: "Current",
     target: "Target",
     expand: "Expand card",
@@ -1670,6 +1678,8 @@ export class ContromePanel extends Base {
     this._durations = new Map();
     this._pendingTimers = new Map();
     this._writeEntities = new Set();
+    this._hiddenEntities = new Set();
+    this._configLoaded = false;
     this._busy = false;
     this._configLoading = false;
     this._closedFloors = new Set();
@@ -1775,20 +1785,31 @@ export class ContromePanel extends Base {
     this._loadConfig();
   }
 
-  /** Read the allowlist from the integration; without an answer everything stays locked. */
+  /** Read the allowlist and the hidden rooms from the integration; without an answer everything stays locked. */
   async _loadConfig() {
     if (this._configLoading || !this._hass) return;
     this._configLoading = true;
     let entities = [];
+    let hidden = [];
     try {
       const answer = await this._hass.callWS({ type: "controme/panel/config" });
       entities = Array.isArray(answer?.write_entities) ? answer.write_entities : [];
+      hidden = Array.isArray(answer?.hidden_entities) ? answer.hidden_entities : [];
     } catch (_err) {
       entities = [];
+      hidden = [];
     }
     this._configLoading = false;
+    // Also without an answer: then every room is shown and locked
+    this._configLoaded = true;
     this._writeEntities = new Set(entities);
+    this._hiddenEntities = new Set(hidden);
     this._queueRender();
+  }
+
+  /** The rooms of Controme without the ones hidden in the options. */
+  _rooms() {
+    return visibleRooms(collectRooms(this._hass), this._hiddenEntities);
   }
 
   _texts() {
@@ -2010,8 +2031,13 @@ export class ContromePanel extends Base {
   }
 
   _renderView(view) {
-    const rooms = collectRooms(this._hass);
-    if (!rooms.length) return `<div class="empty">${escapeHtml(this._texts().noRooms)}</div>`;
+    // No room before the integration said which ones are hidden, they would flash up
+    if (!this._configLoaded) return `<div class="empty">${escapeHtml(this._texts().loading)}</div>`;
+    const rooms = this._rooms();
+    if (!rooms.length) {
+      const text = collectRooms(this._hass).length ? this._texts().allHidden : this._texts().noRooms;
+      return `<div class="empty">${escapeHtml(text)}</div>`;
+    }
     const floors = groupFloors(rooms);
     switch (view) {
       case VIEW_ROOMS:
@@ -2154,7 +2180,7 @@ export class ContromePanel extends Base {
   }
 
   _toggleCard(roomKey) {
-    const room = collectRooms(this._hass).find((candidate) => candidate.key === roomKey);
+    const room = this._rooms().find((candidate) => candidate.key === roomKey);
     if (!room) return;
     this._expanded.set(roomKey, !this._isExpanded(room));
     this._render();
@@ -2167,7 +2193,7 @@ export class ContromePanel extends Base {
   }
 
   _toggleAll(floorKey) {
-    const floor = groupFloors(collectRooms(this._hass)).find((candidate) => candidate.key === floorKey);
+    const floor = groupFloors(this._rooms()).find((candidate) => candidate.key === floorKey);
     if (!floor) return;
     const open = !floor.rooms.every((room) => this._isExpanded(room));
     for (const room of floor.rooms) this._expanded.set(room.key, open);
@@ -2179,7 +2205,7 @@ export class ContromePanel extends Base {
    * "cards" opens or closes every card and opens the floors, so the change is seen.
    */
   _foldAll(kind, open) {
-    const floors = groupFloors(collectRooms(this._hass));
+    const floors = groupFloors(this._rooms());
     if (kind === "cards") {
       if (this._view !== VIEW_ROOMS) return;
       this._closedFloors = new Set();
@@ -2447,7 +2473,7 @@ export class ContromePanel extends Base {
 
   /** The rooms the open week is also saved to: chosen, still there and still allowed. */
   _pushTargets(schedule) {
-    return pushTargets(schedule.others, collectRooms(this._hass), this._writeEntities, schedule.entityId)
+    return pushTargets(schedule.others, this._rooms(), this._writeEntities, schedule.entityId)
       .filter((target) => schedule.pushTo.includes(target.entityId));
   }
 
@@ -2552,7 +2578,7 @@ export class ContromePanel extends Base {
               : schedule.notice
                 ? `<div class="schedule-status" role="status">${escapeHtml(schedule.notice)}</div>`
                 : "";
-      const rooms = collectRooms(this._hass);
+      const rooms = this._rooms();
       const sources = importSources(schedule.others, rooms, schedule.entityId);
       const importHtml = sources.length
         ? `<div class="schedule-copy"><div class="schedule-copy-label">${escapeHtml(texts.scheduleImport)}</div>
@@ -2704,7 +2730,7 @@ export class ContromePanel extends Base {
   }
 
   _roomOf(entityId) {
-    return collectRooms(this._hass).find((room) => room.climateId === entityId);
+    return this._rooms().find((room) => room.climateId === entityId);
   }
 
   _writeContext(room) {

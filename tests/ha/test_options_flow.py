@@ -15,6 +15,11 @@ ROOMS = "panel_write_entities"
 MODE = "set_temperature_mode"
 DURATION = "temporary_duration"
 RELAY = "relay_outputs"
+HIDDEN = "panel_hidden_entities"
+HIDDEN_FLOORS = "panel_hidden_floors"
+SIDEBAR = "panel_sidebar"
+# What the form shows for the options that hide something, if nothing is hidden
+SHOWN = {HIDDEN: [], HIDDEN_FLOORS: [], SIDEBAR: True}
 
 
 def _suggested(result, field: str):
@@ -68,7 +73,7 @@ async def test_form_defaults(hass, loaded_entry):
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "init"
     # Without the option every room is offered and chosen
-    assert _defaults(result) == {THRESHOLD: 15, ROOMS: _climates(hass), MODE: "permanent", RELAY: False}
+    assert _defaults(result) == {THRESHOLD: 15, ROOMS: _climates(hass), MODE: "permanent", RELAY: False, **SHOWN}
     assert _suggested(result, DURATION) is None
     assert sorted(_offered(result)) == _climates(hass)
     assert len(_climates(hass)) == 11
@@ -150,7 +155,7 @@ async def test_choice_of_an_earlier_version_by_entity_id(hass, entry, controme):
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
     # A stored threshold below the minimum is shown raised to the minimum
-    assert _defaults(result) == {THRESHOLD: 5, ROOMS: [ROOM_10], MODE: "permanent", RELAY: False}
+    assert _defaults(result) == {THRESHOLD: 5, ROOMS: [ROOM_10], MODE: "permanent", RELAY: False, **SHOWN}
     result = await _configure(
         hass, result["flow_id"], {THRESHOLD: 5, ROOMS: [ROOM_10]}
     )
@@ -239,3 +244,92 @@ async def test_invalid_thermostat_options_are_refused(hass, loaded_entry, user_i
     result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
     with pytest.raises(InvalidData):
         await _configure(hass, result["flow_id"], {THRESHOLD: 15, MODE: "temporary", **user_input})
+
+
+# --- hidden rooms and floors, sidebar -------------------------------------------------
+
+def _floor_options(result) -> list[dict]:
+    selector = next(value for key, value in result["data_schema"].schema.items() if key == HIDDEN_FLOORS)
+    return selector.config["options"]
+
+
+async def test_hidden_rooms_floors_and_sidebar_are_stored(hass, loaded_entry):
+    result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
+    # The floors of Controme in its order, the IDs as text
+    assert _floor_options(result) == [
+        {"value": str(number), "label": f"Floor {number}"} for number in range(1, 6)
+    ]
+    result = await _configure(hass, result["flow_id"], {
+        THRESHOLD: 15, ROOMS: _climates(hass), HIDDEN: [ROOM_11], HIDDEN_FLOORS: ["3"], SIDEBAR: False,
+    })
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {
+        THRESHOLD: 15, HIDDEN: [_registry_id(hass, ROOM_11)], HIDDEN_FLOORS: ["3"], SIDEBAR: False,
+    }
+
+    # The form shows the stored values again, the rooms by entity ID
+    result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
+    defaults = _defaults(result)
+    assert (defaults[HIDDEN], defaults[HIDDEN_FLOORS], defaults[SIDEBAR]) == ([ROOM_11], ["3"], False)
+
+    # Nothing hidden and the sidebar entry shown are the defaults and not stored
+    result = await _configure(hass, result["flow_id"], {
+        THRESHOLD: 15, ROOMS: _climates(hass), HIDDEN: [], HIDDEN_FLOORS: [], SIDEBAR: True,
+    })
+    assert result["data"] == {THRESHOLD: 15}
+
+
+async def test_hiding_does_not_change_the_allowlist(hass, loaded_entry):
+    result = await _submit(hass, loaded_entry, {THRESHOLD: 15, ROOMS: [ROOM_10], HIDDEN: [ROOM_10, ROOM_11]})
+    assert result["data"] == {
+        THRESHOLD: 15,
+        ROOMS: [_registry_id(hass, ROOM_10)],
+        HIDDEN: [_registry_id(hass, ROOM_10), _registry_id(hass, ROOM_11)],
+    }
+
+
+async def test_disabled_room_stays_hidden(hass, loaded_entry):
+    """A disabled room cannot be chosen; it is not shown again once it is enabled."""
+    await _submit(hass, loaded_entry, {THRESHOLD: 15, ROOMS: _climates(hass), HIDDEN: [ROOM_10, ROOM_11]})
+    er.async_get(hass).async_update_entity(ROOM_11, disabled_by=er.RegistryEntryDisabler.USER)
+    await hass.async_block_till_done()
+    result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
+    assert _defaults(result)[HIDDEN] == [ROOM_10]
+    result = await _configure(hass, result["flow_id"], {THRESHOLD: 15, HIDDEN: []})
+    assert result["data"][HIDDEN] == [_registry_id(hass, ROOM_11)]
+
+
+async def test_only_rooms_of_this_entry_can_be_hidden(hass, loaded_entry):
+    er.async_get(hass).async_get_or_create("climate", "other", "x1")
+    result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
+    selector = next(value for key, value in result["data_schema"].schema.items() if key == HIDDEN)
+    assert sorted(selector.config["include_entities"]) == _climates(hass)
+    with pytest.raises(InvalidData):
+        await hass.config_entries.options.async_configure(
+            result["flow_id"], {THRESHOLD: 15, HIDDEN: ["climate.other_x1"]}
+        )
+    with pytest.raises(InvalidData):
+        await hass.config_entries.options.async_configure(
+            result["flow_id"], {THRESHOLD: 15, HIDDEN_FLOORS: ["99"]}
+        )
+
+
+async def test_without_data_the_hidden_choice_stays(hass):
+    """An entry that never loaded offers no floors; what is stored is kept."""
+    options = {HIDDEN: ["abc"], HIDDEN_FLOORS: ["3"], SIDEBAR: False}
+    entry = MockConfigEntry(domain=DOMAIN, data=dict(ENTRY_DATA), options=options)
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert HIDDEN_FLOORS not in result["data_schema"].schema
+    assert _defaults(result)[SIDEBAR] is False
+    result = await _configure(hass, result["flow_id"], {THRESHOLD: 60, SIDEBAR: False})
+    assert result["data"] == {THRESHOLD: 60, **options}
+
+
+async def test_floor_without_a_name_is_offered_by_its_id(hass, entry, controme):
+    temps = [{**floor, "etagenname": ""} if floor["id"] == 2 else floor for floor in controme.reads["temps"]["json"]]
+    controme.set("temps", json=[*temps, "no floor", {"etagenname": "No ID"}])
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert [option["label"] for option in _floor_options(result)] == ["Floor 1", "2", "Floor 3", "Floor 4", "Floor 5"]

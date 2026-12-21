@@ -2,3 +2,5 @@ pytest-homeassistant-custom-component
 pytest-cov
 PyYAML
 tzdata
+# habluetooth 10 removed recover_adapter, which the Home Assistant test harness still patches
+habluetooth<10

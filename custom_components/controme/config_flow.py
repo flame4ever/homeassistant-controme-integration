@@ -20,6 +20,7 @@ from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
+    SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
@@ -36,6 +37,9 @@ from .const import (
     CONF_PASSWORD,
     DEFAULT_HAUS_ID,
     CONF_STALE_THRESHOLD,
+    CONF_PANEL_HIDDEN_ENTITIES,
+    CONF_PANEL_HIDDEN_FLOORS,
+    CONF_PANEL_SIDEBAR,
     CONF_PANEL_WRITE_ENTITIES,
     CONF_RELAY_OUTPUTS,
     CONF_SET_TEMPERATURE_MODE,
@@ -457,7 +461,8 @@ class ContromeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 class ContromeOptionsFlow(config_entries.OptionsFlowWithReload):
     """Handle the Controme options, saving reloads.
 
-    Stale sensor threshold, panel allowlist, what climate.set_temperature sets and relay outputs.
+    Stale sensor threshold, panel allowlist, hidden rooms and floors, the sidebar entry,
+    what climate.set_temperature sets and relay outputs.
     """
 
     async def async_step_init(self, user_input: Optional[dict[str, Any]] = None) -> ConfigFlowResult:
@@ -487,6 +492,28 @@ class ContromeOptionsFlow(config_entries.OptionsFlowWithReload):
             elif len(chosen) != total:
                 data[CONF_PANEL_WRITE_ENTITIES] = chosen
             # Every room chosen: the option stays out, so rooms that are added later are allowed too
+            # Hidden rooms and floors: only what the panel shows, stored only if something is hidden
+            hidden_selected = set(user_input.get(CONF_PANEL_HIDDEN_ENTITIES) or [])
+            hidden = [room.id for room in rooms if room.entity_id in hidden_selected]
+            # Rooms that cannot be chosen at the moment (disabled, or none at all) stay hidden
+            offered = {room.id for room in rooms}
+            still_there = {room.id for room in self._climate_entries(include_disabled=True)} - offered
+            hidden += [
+                stored_id
+                for stored_id in self.config_entry.options.get(CONF_PANEL_HIDDEN_ENTITIES) or []
+                if stored_id in still_there or not total
+            ]
+            if hidden:
+                data[CONF_PANEL_HIDDEN_ENTITIES] = hidden
+            if self._floors():
+                hidden_floors = [str(floor_id) for floor_id in user_input.get(CONF_PANEL_HIDDEN_FLOORS) or []]
+            else:
+                # Nothing to choose from (no data of Controme): the stored choice stays
+                hidden_floors = list(self.config_entry.options.get(CONF_PANEL_HIDDEN_FLOORS) or [])
+            if hidden_floors:
+                data[CONF_PANEL_HIDDEN_FLOORS] = hidden_floors
+            if user_input.get(CONF_PANEL_SIDEBAR) is False:
+                data[CONF_PANEL_SIDEBAR] = False
             return self.async_create_entry(data=data)
 
         # self.config_entry is provided by OptionsFlow, entries without the option use the default
@@ -497,6 +524,22 @@ class ContromeOptionsFlow(config_entries.OptionsFlowWithReload):
         # Without the option every room is allowed
         option = self.config_entry.options.get(CONF_PANEL_WRITE_ENTITIES)
         stored = set(option or [])
+        hidden = set(self.config_entry.options.get(CONF_PANEL_HIDDEN_ENTITIES) or [])
+        floors = self._floors()
+        hidden_floors = {str(floor_id) for floor_id in self.config_entry.options.get(CONF_PANEL_HIDDEN_FLOORS) or []}
+        # Without data of Controme there are no floors to choose from, the field is left out
+        floor_field = {
+            vol.Optional(
+                CONF_PANEL_HIDDEN_FLOORS,
+                default=[floor_id for floor_id, _name in floors if floor_id in hidden_floors],
+            ): SelectSelector(
+                SelectSelectorConfig(
+                    options=[SelectOptionDict(value=floor_id, label=name) for floor_id, name in floors],
+                    multiple=True,
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            )
+        } if floors else {}
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema({
@@ -524,6 +567,23 @@ class ContromeOptionsFlow(config_entries.OptionsFlowWithReload):
                         include_entities=[room.entity_id for room in rooms],
                     )
                 ),
+                # No room by default; hiding only concerns what the panel shows
+                vol.Optional(
+                    CONF_PANEL_HIDDEN_ENTITIES,
+                    default=[room.entity_id for room in rooms if room.id in hidden],
+                ): EntitySelector(
+                    EntitySelectorConfig(
+                        domain="climate",
+                        integration=DOMAIN,
+                        multiple=True,
+                        include_entities=[room.entity_id for room in rooms],
+                    )
+                ),
+                **floor_field,
+                vol.Required(
+                    CONF_PANEL_SIDEBAR,
+                    default=self.config_entry.options.get(CONF_PANEL_SIDEBAR, True) is not False,
+                ): BooleanSelector(),
                 vol.Required(
                     CONF_SET_TEMPERATURE_MODE,
                     default=(
@@ -557,6 +617,18 @@ class ContromeOptionsFlow(config_entries.OptionsFlowWithReload):
                 ): BooleanSelector(),
             }),
         )
+
+    def _floors(self) -> list[tuple[str, str]]:
+        """Return (floor ID as text, name) of the floors Controme reported last, in its order."""
+        coordinator = getattr(self.config_entry, "runtime_data", None)
+        floors = []
+        for floor in getattr(coordinator, "data", None) or []:
+            if not isinstance(floor, dict) or floor.get("id") is None:
+                continue
+            name = floor.get("etagenname")
+            floor_id = str(floor["id"])
+            floors.append((floor_id, name if isinstance(name, str) and name else floor_id))
+        return floors
 
     def _climate_entries(self, include_disabled: bool = False) -> list[er.RegistryEntry]:
         """Return the enabled climate entities of this config entry, on request also the disabled."""

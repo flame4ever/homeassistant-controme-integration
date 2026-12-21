@@ -28,6 +28,7 @@ from homeassistant.util import slugify
 
 from .api import (
     ContromeAuthError,
+    SCENES_REQUEST_TIMEOUT,
     async_get_json,
     async_post,
     room_write_url,
@@ -268,6 +269,12 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
         if outputs:
             attributes["outputs"] = outputs
         return attributes
+
+    @callback
+    def _handle_scenes_update(self) -> None:
+        """Show the new scene list; the room data is not taken again, it is older than a set target."""
+        self._room_scenes = self._room_scenes_from_coordinator()
+        self.async_write_ha_state()
 
     def _room_scenes_from_coordinator(self) -> list[dict[str, Any]] | None:
         """Return the scenes activate_scene would allow for this room, None while the list is unknown."""
@@ -585,7 +592,9 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
         self._check_entry_loaded()
         self._check_real_room()
 
-        scenes = await async_get_json(self.hass, scenes_read_url(self._base_url, self._house_id))
+        scenes = await async_get_json(
+            self.hass, scenes_read_url(self._base_url, self._house_id), SCENES_REQUEST_TIMEOUT
+        )
         labels, target_label = self._scene_labels()
         problem = check_scene_for_room(scenes, scene_id, target_label, [label for _f, _r, label in labels])
         if problem is not None:
@@ -670,6 +679,8 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
         await super().async_added_to_hass()
         self.async_on_remove(self._cancel_delayed_refresh)
         self.async_on_remove(self._cancel_schedule_task)
+        # The attribute "scenes" follows the scene list, which is read in the background
+        self.async_on_remove(self.coordinator.async_add_scene_listener(self._handle_scenes_update))
         manager = self._schedule_manager()
         if manager is not None:
             self.async_on_remove(manager.async_register_room(self._attr_unique_id, self))

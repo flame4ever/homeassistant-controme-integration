@@ -21,12 +21,16 @@ from homeassistant.helpers import entity_registry as er
 
 from .const import (
     ATTR_DURATION,
+    CONF_HAUS_ID,
+    CONF_PANEL_HIDDEN_ENTITIES,
+    CONF_PANEL_HIDDEN_FLOORS,
     CONF_PANEL_WRITE_ENTITIES,
     DOMAIN,
     SERVICE_RESET_TEMPORARY_TEMPERATURE,
     SERVICE_SET_PERMANENT_TEMPERATURE,
     SERVICE_SET_TEMPORARY_TEMPERATURE,
 )
+from .helpers import iter_rooms
 from .schedule import validate_days
 from .services import validate_duration, validate_temperature
 
@@ -70,15 +74,51 @@ def allowed_entities(hass: HomeAssistant, entry: ConfigEntry) -> list[str]:
 _allowed_entities = allowed_entities
 
 
+def hidden_entities(hass: HomeAssistant, entry: ConfigEntry) -> list[str]:
+    """Return the entity IDs of the rooms the panel does not show.
+
+    These are the rooms chosen one by one (stored as entity registry IDs) and every room of
+    a hidden floor, also rooms that are added to such a floor later. Hiding only concerns
+    what the panel shows: the entities, their data and the allowlist stay as they are.
+    """
+    registry = er.async_get(hass)
+    hidden: set[str] = set()
+    for stored_id in entry.options.get(CONF_PANEL_HIDDEN_ENTITIES) or []:
+        registered = registry.async_get(stored_id)
+        if (
+            registered is not None
+            and registered.platform == DOMAIN
+            and registered.domain == CLIMATE_DOMAIN
+            and registered.config_entry_id == entry.entry_id
+        ):
+            hidden.add(registered.entity_id)
+    floors = {str(floor_id) for floor_id in entry.options.get(CONF_PANEL_HIDDEN_FLOORS) or []}
+    if floors:
+        house_id = entry.data[CONF_HAUS_ID]
+        for floor_id, room_id, _room in iter_rooms(entry.runtime_data.data):
+            if str(floor_id) not in floors:
+                continue
+            entity_id = registry.async_get_entity_id(
+                CLIMATE_DOMAIN, DOMAIN, f"{house_id}_{floor_id}_{room_id}_climate"
+            )
+            if entity_id is not None:
+                hidden.add(entity_id)
+    return sorted(hidden)
+
+
 @callback
 @websocket_api.websocket_command({vol.Required("type"): "controme/panel/config"})
 def websocket_panel_config(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
-    """Send the entities the panel may write to, and nothing else of the config entries."""
+    """Send the rooms the panel may write to and the rooms it does not show, nothing else."""
     write_entities: set[str] = set()
+    hidden: set[str] = set()
     for entry in hass.config_entries.async_entries(DOMAIN):
         if entry.state is ConfigEntryState.LOADED:
             write_entities.update(_allowed_entities(hass, entry))
-    connection.send_result(msg["id"], {"write_entities": sorted(write_entities)})
+            hidden.update(hidden_entities(hass, entry))
+    connection.send_result(
+        msg["id"], {"write_entities": sorted(write_entities), "hidden_entities": sorted(hidden)}
+    )
 
 
 def _check_panel_write(hass: HomeAssistant, entity_id: str) -> None:

@@ -617,6 +617,11 @@ class ContromeScenesSensor(CoordinatorEntity, SensorEntity):
         self.entity_id = "sensor.controme_scenes"
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, house_id)})
 
+    async def async_added_to_hass(self) -> None:
+        """Follow the scene list, which is read in the background."""
+        await super().async_added_to_hass()
+        self.async_on_remove(self.coordinator.async_add_scene_listener(self.async_write_ha_state))
+
     @property
     def native_value(self):
         """Return the number of scenes, or None while the scene list was never read."""

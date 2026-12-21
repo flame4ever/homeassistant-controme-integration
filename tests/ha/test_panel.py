@@ -2,6 +2,7 @@
 from unittest.mock import AsyncMock, patch
 
 from homeassistant.components import frontend
+from homeassistant.config_entries import ConfigEntryDisabler
 from homeassistant.setup import async_setup_component
 
 from custom_components.controme import panel
@@ -87,3 +88,56 @@ async def test_panel_follows_the_config_entries(hass, loaded_entry, controme):
     assert await hass.config_entries.async_setup(second.entry_id)
     await hass.async_block_till_done()
     assert frontend.async_panel_exists(hass, "controme-dashboard")
+
+
+async def _set_sidebar(hass, entry, shown: bool) -> None:
+    """Store the option like the options flow; the entry reloads afterwards."""
+    hass.config_entries.async_update_entry(entry, options={} if shown else {"panel_sidebar": False})
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+def _sidebar(hass):
+    registered = hass.data[frontend.DATA_PANELS]["controme-dashboard"]
+    return registered.sidebar_title, registered.sidebar_icon
+
+
+async def test_panel_without_a_sidebar_entry_stays_reachable(hass, loaded_entry):
+    assert _sidebar(hass) == ("Controme", "mdi:radiator")
+    await _set_sidebar(hass, loaded_entry, False)
+    # Registered at the same address with the same element, only without title and icon
+    assert _sidebar(hass) == (None, None)
+    registered = hass.data[frontend.DATA_PANELS]["controme-dashboard"]
+    assert registered.config["_panel_custom"]["name"] == "controme-panel"
+    assert registered.require_admin is False
+
+    await _set_sidebar(hass, loaded_entry, True)
+    assert _sidebar(hass) == ("Controme", "mdi:radiator")
+
+
+async def test_sidebar_entry_of_several_entries(hass, loaded_entry, controme):
+    """One panel for all entries: in the sidebar as long as one loaded entry wants it."""
+    type(controme)(controme.mock, controme.reads["temps"]["json"], house="2")
+    second = MockConfigEntry(domain=DOMAIN, data={**ENTRY_DATA, "haus_id": "2"}, options={"panel_sidebar": False})
+    second.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(second.entry_id)
+    await hass.async_block_till_done()
+    assert _sidebar(hass) == ("Controme", "mdi:radiator")
+
+    # The first entry hides it too
+    await _set_sidebar(hass, loaded_entry, False)
+    assert _sidebar(hass) == (None, None)
+    # One of them shows it again
+    await _set_sidebar(hass, second, True)
+    assert _sidebar(hass) == ("Controme", "mdi:radiator")
+
+    # The entry that wanted it is unloaded, the other decides alone
+    assert await hass.config_entries.async_unload(second.entry_id)
+    await hass.async_block_till_done()
+    assert _sidebar(hass) == (None, None)
+    # An entry that is only not loaded at the moment still counts, a disabled one does not
+    assert panel.sidebar_wanted(hass) is True
+    await hass.config_entries.async_set_disabled_by(second.entry_id, ConfigEntryDisabler.USER)
+    await hass.async_block_till_done()
+    assert panel.sidebar_wanted(hass) is False
+    assert panel.sidebar_wanted(hass, without=loaded_entry) is True

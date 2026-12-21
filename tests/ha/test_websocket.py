@@ -1,11 +1,13 @@
 """The WebSocket commands of the panel: its configuration and its checked write paths."""
+import copy
+
 import pytest
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.controme.const import DOMAIN
-from custom_components.controme.websocket import allowed_entities, reset_target
+from custom_components.controme.websocket import allowed_entities, hidden_entities, reset_target
 
 from .conftest import (
     ENTRY_DATA,
@@ -22,6 +24,8 @@ from .conftest import (
 
 CREDENTIALS = {"user": USER, "password": PASSWORD}
 ROOMS = "panel_write_entities"
+HIDDEN = "panel_hidden_entities"
+HIDDEN_FLOORS = "panel_hidden_floors"
 EMPTY_WEEK = [[] for _ in range(7)]
 WEEK = [[{"time": "06:00", "temperature": 21.0}], *EMPTY_WEEK[1:]]
 
@@ -59,13 +63,13 @@ async def _allow(hass, entry, rooms: list[str]) -> None:
 async def test_config_without_a_choice_allows_every_room(hass, loaded_entry, client):
     message = await _send(client, "config")
     assert message["success"] is True
-    assert message["result"] == {"write_entities": sorted(hass.states.async_entity_ids("climate"))}
+    assert message["result"] == {"write_entities": sorted(hass.states.async_entity_ids("climate")), "hidden_entities": []}
     assert len(message["result"]["write_entities"]) == 11
 
 
 async def test_config_without_entries(hass, client):
     assert await async_setup_component(hass, DOMAIN, {})
-    assert (await _send(client, "config"))["result"] == {"write_entities": []}
+    assert (await _send(client, "config"))["result"] == {"write_entities": [], "hidden_entities": []}
     assert (await _send(client, "schedules"))["result"] == {"schedules": {}}
 
 
@@ -79,17 +83,17 @@ async def test_config_with_a_stored_choice(hass, loaded_entry, client):
         # Not a room of this entry
         foreign.id, foreign.entity_id, sensor_id, "climate.gone", "0123456789abcdef",
     ])
-    assert (await _send(client, "config"))["result"] == {"write_entities": [ROOM_10, ROOM_11]}
+    assert (await _send(client, "config"))["result"] == {"write_entities": [ROOM_10, ROOM_11], "hidden_entities": []}
 
     await _allow(hass, loaded_entry, [])
-    assert (await _send(client, "config"))["result"] == {"write_entities": []}
+    assert (await _send(client, "config"))["result"] == {"write_entities": [], "hidden_entities": []}
 
 
 async def test_config_follows_a_renamed_entity(hass, loaded_entry, client):
     await _allow(hass, loaded_entry, [_registry_id(hass, ROOM_10)])
     er.async_get(hass).async_update_entity(ROOM_10, new_entity_id="climate.bad")
     await hass.async_block_till_done()
-    assert (await _send(client, "config"))["result"] == {"write_entities": ["climate.bad"]}
+    assert (await _send(client, "config"))["result"] == {"write_entities": ["climate.bad"], "hidden_entities": []}
 
 
 async def test_config_of_several_entries_only_loaded_ones(hass, loaded_entry, client, aioclient_mock):
@@ -108,8 +112,68 @@ async def test_config_of_several_entries_only_loaded_ones(hass, loaded_entry, cl
 
     assert await hass.config_entries.async_unload(second.entry_id)
     await hass.async_block_till_done()
-    assert (await _send(client, "config"))["result"] == {"write_entities": [ROOM_10]}
+    assert (await _send(client, "config"))["result"] == {"write_entities": [ROOM_10], "hidden_entities": []}
     assert (await _send(client, "schedules"))["result"] == {"schedules": {}}
+
+
+# --- hidden rooms and floors ----------------------------------------------------------
+
+async def _hide(hass, entry, rooms=(), floors=()) -> None:
+    options = {}
+    if rooms:
+        options[HIDDEN] = list(rooms)
+    if floors:
+        options[HIDDEN_FLOORS] = list(floors)
+    hass.config_entries.async_update_entry(entry, options=options)
+    await hass.async_block_till_done()
+
+
+async def test_config_lists_hidden_rooms(hass, loaded_entry, client):
+    foreign = er.async_get(hass).async_get_or_create("climate", "other", "x1")
+    await _hide(hass, loaded_entry, rooms=[
+        _registry_id(hass, ROOM_11),
+        # Not a room of this entry
+        foreign.id, foreign.entity_id, _registry_id(hass, "sensor.controme_room_10_target"), "gone",
+    ])
+    result = (await _send(client, "config"))["result"]
+    assert result["hidden_entities"] == [ROOM_11]
+    # Hiding changes nothing about what the panel may write to
+    assert len(result["write_entities"]) == 11
+    assert ROOM_11 in result["write_entities"]
+
+    # A renamed entity stays hidden
+    er.async_get(hass).async_update_entity(ROOM_11, new_entity_id="climate.renamed")
+    await hass.async_block_till_done()
+    assert (await _send(client, "config"))["result"]["hidden_entities"] == ["climate.renamed"]
+
+
+async def test_config_lists_the_rooms_of_hidden_floors(hass, loaded_entry, client, controme):
+    # Floor IDs are stored as text; an unknown floor hides nothing
+    await _hide(hass, loaded_entry, rooms=[_registry_id(hass, ROOM_10)], floors=["3", "99"])
+    hidden = (await _send(client, "config"))["result"]["hidden_entities"]
+    assert hidden == sorted([ROOM_10, *(f"climate.controme_room_{number}" for number in (2, 3, 4, 5))])
+
+    # A room that is added to a hidden floor later is hidden too
+    temps = copy.deepcopy(controme.reads["temps"]["json"])
+    floor_3 = next(floor for floor in temps if floor["id"] == 3)
+    floor_3["raeume"].append({"id": 77, "name": "Room 77", "temperatur": 20.0, "solltemperatur": 19.0})
+    controme.set("temps", json=temps)
+    await refresh(hass, loaded_entry)
+    assert hass.states.get("climate.controme_room_77") is not None
+    assert "climate.controme_room_77" in hidden_entities(hass, loaded_entry)
+
+
+async def test_hidden_rooms_of_several_entries(hass, loaded_entry, client, aioclient_mock):
+    Controme(aioclient_mock, [{"id": 1, "etagenname": "Floor 1", "raeume": [
+        {"id": 10, "name": "Second house", "temperatur": 20.0, "solltemperatur": 19.0},
+    ]}], house="2")
+    second = MockConfigEntry(domain=DOMAIN, data={**ENTRY_DATA, "haus_id": "2"})
+    second.add_to_hass(hass)
+    await setup_entry(hass, second)
+    # Floor 1 of the second house only, the floor 1 of the first house stays
+    await _hide(hass, second, floors=["1"])
+    assert (await _send(client, "config"))["result"]["hidden_entities"] == ["climate.controme_second_house"]
+    assert hidden_entities(hass, loaded_entry) == []
 
 
 # --- temporary temperature ------------------------------------------------------------

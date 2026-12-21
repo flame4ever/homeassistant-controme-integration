@@ -48,6 +48,9 @@ class FakeCoordinator:
         self.room_icons = {}
         self.scenes_invalidated = 0
 
+    def async_add_scene_listener(self, listener):
+        return lambda: None
+
     async def async_request_refresh(self):
         self.refreshes += 1
 
@@ -900,7 +903,7 @@ def test_panel_without_the_option_every_room_of_the_entry_is_allowed():
     connection = PanelConnection()
     websocket.websocket_panel_config(hass, connection, {"id": 3, "type": "controme/panel/config"})
     # Not the room of another integration and not a sensor
-    assert connection.results == [(3, {"write_entities": sorted([ROOM, OTHER_ROOM])})]
+    assert connection.results == [(3, {"write_entities": sorted([ROOM, OTHER_ROOM]), "hidden_entities": []})]
     panel_write(hass, entity_id=ROOM, temperature=21.5, duration=30)
     assert [call[1] for call in hass.calls] == ["set_temporary_temperature"]
     for entity_id in (FOREIGN, ALIEN_SENSOR):
@@ -913,7 +916,7 @@ def test_panel_without_the_option_every_room_of_the_entry_is_allowed():
     install_registry(locked)
     connection = PanelConnection()
     websocket.websocket_panel_config(locked, connection, {"id": 4, "type": "controme/panel/config"})
-    assert connection.results == [(4, {"write_entities": []})]
+    assert connection.results == [(4, {"write_entities": [], "hidden_entities": []})]
 
 
 def test_panel_write_entry_not_loaded():
@@ -947,7 +950,7 @@ def test_panel_config_only_write_entities():
     install_registry(hass)
     connection = PanelConnection()
     websocket.websocket_panel_config(hass, connection, {"id": 3, "type": "controme/panel/config"})
-    assert connection.results == [(3, {"write_entities": [ROOM]})]
+    assert connection.results == [(3, {"write_entities": [ROOM], "hidden_entities": []})]
     text = json.dumps(connection.results)
     assert PASSWORD not in text and USER not in text and BASE not in text
     # Empty by default, nothing from an entry that is not loaded
@@ -955,7 +958,7 @@ def test_panel_config_only_write_entities():
         install_registry(hass)
         connection = PanelConnection()
         websocket.websocket_panel_config(hass, connection, {"id": 4, "type": "controme/panel/config"})
-        assert connection.results == [(4, {"write_entities": []})]
+        assert connection.results == [(4, {"write_entities": [], "hidden_entities": []})]
 
 
 def test_panel_commands_registered_in_async_setup():
@@ -1010,7 +1013,7 @@ def test_panel_config_returns_current_entity_ids_for_registry_ids():
     install_registry(hass)
     connection = PanelConnection()
     websocket.websocket_panel_config(hass, connection, {"id": 3, "type": "controme/panel/config"})
-    assert connection.results == [(3, {"write_entities": [ROOM]})]
+    assert connection.results == [(3, {"write_entities": [ROOM], "hidden_entities": []})]
 
 
 def options_flow(options, user_input, disabled_room=True, rooms=True):
