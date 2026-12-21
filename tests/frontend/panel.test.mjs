@@ -940,7 +940,10 @@ test("hidden rooms: left out of every view, a floor without visible rooms goes w
 
   const source = readFileSync(SOURCE_URL, "utf8");
   // Every view and every lookup of the panel goes through the filtered list
-  assert.equal(source.split("collectRooms(this._hass)").length - 1, 1);
+  assert.equal(source.split("visibleRooms(collectRooms(this._hass)").length - 1, 1);
+  assert.equal(source.split("collectRooms(this._hass)").length - 1, 2, "the second one only tells hidden from missing rooms");
+  // No room is drawn before the answer of the integration, hidden rooms would flash up
+  assert.ok(source.includes("if (!this._configLoaded) return"));
   assert.ok(source.includes("return visibleRooms(collectRooms(this._hass), this._hiddenEntities);"));
   assert.ok(source.includes("hidden = Array.isArray(answer?.hidden_entities) ? answer.hidden_entities : [];"));
   // Hiding is no permission: the allowlist is read and checked as before

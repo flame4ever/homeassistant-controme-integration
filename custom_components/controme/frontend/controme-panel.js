@@ -615,6 +615,7 @@ const TEXTS = {
     home: "Home Assistant",
     loading: "Daten werden geladen …",
     noRooms: "Keine Controme-Räume gefunden.",
+    allHidden: "Alle Räume sind in den Optionen der Integration ausgeblendet.",
     current: "Aktuell",
     target: "Ziel",
     expand: "Karte aufklappen",
@@ -733,6 +734,7 @@ const TEXTS = {
     home: "Home Assistant",
     loading: "Loading data …",
     noRooms: "No Controme rooms found.",
+    allHidden: "All rooms are hidden in the options of the integration.",
     current: "Current",
     target: "Target",
     expand: "Expand card",
@@ -1677,6 +1679,7 @@ export class ContromePanel extends Base {
     this._pendingTimers = new Map();
     this._writeEntities = new Set();
     this._hiddenEntities = new Set();
+    this._configLoaded = false;
     this._busy = false;
     this._configLoading = false;
     this._closedFloors = new Set();
@@ -1797,6 +1800,8 @@ export class ContromePanel extends Base {
       hidden = [];
     }
     this._configLoading = false;
+    // Also without an answer: then every room is shown and locked
+    this._configLoaded = true;
     this._writeEntities = new Set(entities);
     this._hiddenEntities = new Set(hidden);
     this._queueRender();
@@ -2026,8 +2031,13 @@ export class ContromePanel extends Base {
   }
 
   _renderView(view) {
+    // No room before the integration said which ones are hidden, they would flash up
+    if (!this._configLoaded) return `<div class="empty">${escapeHtml(this._texts().loading)}</div>`;
     const rooms = this._rooms();
-    if (!rooms.length) return `<div class="empty">${escapeHtml(this._texts().noRooms)}</div>`;
+    if (!rooms.length) {
+      const text = collectRooms(this._hass).length ? this._texts().allHidden : this._texts().noRooms;
+      return `<div class="empty">${escapeHtml(text)}</div>`;
+    }
     const floors = groupFloors(rooms);
     switch (view) {
       case VIEW_ROOMS:

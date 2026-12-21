@@ -2,6 +2,7 @@
 from unittest.mock import AsyncMock, patch
 
 from homeassistant.components import frontend
+from homeassistant.config_entries import ConfigEntryDisabler
 from homeassistant.setup import async_setup_component
 
 from custom_components.controme import panel
@@ -134,6 +135,9 @@ async def test_sidebar_entry_of_several_entries(hass, loaded_entry, controme):
     assert await hass.config_entries.async_unload(second.entry_id)
     await hass.async_block_till_done()
     assert _sidebar(hass) == (None, None)
-    # An entry that is not loaded does not count
+    # An entry that is only not loaded at the moment still counts, a disabled one does not
+    assert panel.sidebar_wanted(hass) is True
+    await hass.config_entries.async_set_disabled_by(second.entry_id, ConfigEntryDisabler.USER)
+    await hass.async_block_till_done()
     assert panel.sidebar_wanted(hass) is False
     assert panel.sidebar_wanted(hass, without=loaded_entry) is True

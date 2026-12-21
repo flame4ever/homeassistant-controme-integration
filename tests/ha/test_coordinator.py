@@ -212,8 +212,12 @@ async def test_slow_scene_list_delays_neither_setup_nor_update(hass, entry, cont
         assert len(timeouts) == 1
         assert timeouts[0] is module.SCENES_REQUEST_TIMEOUT
 
-        release.set()
-        await hass.async_block_till_done(wait_background_tasks=True)
+        # The list does not count as new room data: that is up to a minute old and would
+        # undo a target that was just set
+        with patch.object(coordinator, "async_update_listeners") as room_update:
+            release.set()
+            await hass.async_block_till_done(wait_background_tasks=True)
+        room_update.assert_not_called()
     # The entities show the list as soon as it is there
     assert coordinator.scenes == SCENES
     assert hass.states.get(ROOM_10).attributes["scenes"] == [{"id": 3, "name": "Eco"}]

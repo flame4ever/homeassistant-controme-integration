@@ -59,6 +59,8 @@ class ContromeDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
         self.scenes: list | None = None
         self._scenes_read_at: float | None = None
         self._scenes_task = None
+        # Called when the scene list changed, see async_add_scene_listener
+        self._scene_listeners: list = []
         # Icon names from /rooms/ by (floor ID, room ID), empty until they were read once
         self.room_icons: dict = {}
         self._room_icons_read_at: float | None = None
@@ -149,9 +151,23 @@ class ContromeDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             return
         changed = scenes != self.scenes
         self.scenes = scenes
-        # Before the first update there is no data for the entities to show yet
-        if changed and self.data is not None:
-            self.async_update_listeners()
+        if changed:
+            for listener in list(self._scene_listeners):
+                listener()
+
+    def async_add_scene_listener(self, listener):
+        """Call listener when the scene list changed; returns the function that ends this.
+
+        Not the listeners of the coordinator: those take the room data as new, which is
+        up to a minute old here and would undo a target that was just set.
+        """
+        self._scene_listeners.append(listener)
+
+        def remove() -> None:
+            if listener in self._scene_listeners:
+                self._scene_listeners.remove(listener)
+
+        return remove
 
     async def _async_add_outputs(self, session, data) -> None:
         """Add the output (valve) values of each room as "ausgang" to the room data.

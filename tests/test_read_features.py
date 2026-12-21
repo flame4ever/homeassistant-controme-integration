@@ -38,6 +38,9 @@ class FakeCoordinator:
         self.room_icons = {}
         self.listeners = []
 
+    def async_add_scene_listener(self, listener):
+        return lambda: None
+
     async def async_request_refresh(self):
         self.refreshes += 1
 
@@ -750,7 +753,7 @@ def test_coordinator_scene_errors_keep_list():
 
 # S7-04: panel registration
 def panel_entry(entry_id, state="LOADED"):
-    return type("Entry", (), {"entry_id": entry_id, "state": state, "options": {}})()
+    return type("Entry", (), {"entry_id": entry_id, "state": state, "options": {}, "disabled_by": None})()
 
 
 def test_panel_registration():

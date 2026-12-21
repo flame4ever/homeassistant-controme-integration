@@ -288,6 +288,17 @@ async def test_hiding_does_not_change_the_allowlist(hass, loaded_entry):
     }
 
 
+async def test_disabled_room_stays_hidden(hass, loaded_entry):
+    """A disabled room cannot be chosen; it is not shown again once it is enabled."""
+    await _submit(hass, loaded_entry, {THRESHOLD: 15, ROOMS: _climates(hass), HIDDEN: [ROOM_10, ROOM_11]})
+    er.async_get(hass).async_update_entity(ROOM_11, disabled_by=er.RegistryEntryDisabler.USER)
+    await hass.async_block_till_done()
+    result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
+    assert _defaults(result)[HIDDEN] == [ROOM_10]
+    result = await _configure(hass, result["flow_id"], {THRESHOLD: 15, HIDDEN: []})
+    assert result["data"][HIDDEN] == [_registry_id(hass, ROOM_11)]
+
+
 async def test_only_rooms_of_this_entry_can_be_hidden(hass, loaded_entry):
     er.async_get(hass).async_get_or_create("climate", "other", "x1")
     result = await hass.config_entries.options.async_init(loaded_entry.entry_id)

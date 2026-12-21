@@ -5,7 +5,7 @@ from pathlib import Path
 
 from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
-from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from .const import CONF_PANEL_SIDEBAR, DOMAIN
@@ -35,14 +35,14 @@ def sidebar_wanted(
 ) -> bool:
     """Return whether the panel gets a sidebar entry.
 
-    There is one panel for all config entries: it is in the sidebar as long as one loaded
-    entry (or the one being set up) wants it there, which is the default.
+    There is one panel for all config entries: it is in the sidebar as long as one entry
+    wants it there, which is the default. An entry that cannot be reached at the moment
+    counts too, a disabled one and the one being unloaded (without) do not.
     """
     entries = [
         candidate
         for candidate in hass.config_entries.async_entries(DOMAIN)
-        if candidate is not without
-        and (candidate is entry or candidate.state is ConfigEntryState.LOADED)
+        if candidate is not without and (candidate is entry or candidate.disabled_by is None)
     ]
     return not entries or any(
         candidate.options.get(CONF_PANEL_SIDEBAR, True) for candidate in entries

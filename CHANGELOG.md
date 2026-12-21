@@ -12,6 +12,7 @@
 ### Notes
 - Nothing is hidden and the sidebar entry is shown by default, so the panel looks the same after the update.
 - With several Controme systems there is still one panel: it is in the sidebar as long as one of them has "Show Controme in the sidebar" switched on.
+- A hidden room is not offered in the schedule dialog as a room to copy to or from. Until the panel knows which rooms are hidden it shows "Daten werden geladen" instead of the rooms.
 - Right after a start the attribute `scenes` and the scene sensor can be empty for a few seconds, until the list is there.
 - The demo GIFs in the README are unchanged, the panel looks the same in this version.
 - Workflows: `actions/checkout`, `actions/setup-python` and `actions/setup-node` 7.

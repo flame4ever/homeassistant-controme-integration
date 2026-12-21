@@ -495,8 +495,14 @@ class ContromeOptionsFlow(config_entries.OptionsFlowWithReload):
             # Hidden rooms and floors: only what the panel shows, stored only if something is hidden
             hidden_selected = set(user_input.get(CONF_PANEL_HIDDEN_ENTITIES) or [])
             hidden = [room.id for room in rooms if room.entity_id in hidden_selected]
-            if not rooms:
-                hidden = list(self.config_entry.options.get(CONF_PANEL_HIDDEN_ENTITIES) or [])
+            # Rooms that cannot be chosen at the moment (disabled, or none at all) stay hidden
+            offered = {room.id for room in rooms}
+            still_there = {room.id for room in self._climate_entries(include_disabled=True)} - offered
+            hidden += [
+                stored_id
+                for stored_id in self.config_entry.options.get(CONF_PANEL_HIDDEN_ENTITIES) or []
+                if stored_id in still_there or not total
+            ]
             if hidden:
                 data[CONF_PANEL_HIDDEN_ENTITIES] = hidden
             if self._floors():

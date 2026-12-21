@@ -48,6 +48,9 @@ class FakeCoordinator:
         self.room_icons = {}
         self.scenes_invalidated = 0
 
+    def async_add_scene_listener(self, listener):
+        return lambda: None
+
     async def async_request_refresh(self):
         self.refreshes += 1
 
