@@ -206,7 +206,8 @@ const hass = {
     window.__panelCalls.push(message);
     switch (message.type) {
       case "controme/panel/config":
-        return { write_entities: writeEntities };
+        // ?hidden=climate.controme_r11,climate.controme_r12 leaves these rooms out, like the option of the integration
+        return { write_entities: writeEntities, hidden_entities: (params.get("hidden") ?? "").split(",").filter(Boolean) };
       case "controme/panel/set_temporary_temperature":
         if (params.get("write") === "error") {
           throw { code: "home_assistant_error", message: "Mock: refused", translation_domain: "controme", translation_key: "panel_write_not_allowed" };

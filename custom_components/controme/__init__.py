@@ -63,7 +63,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ContromeConfigEntry) -> 
     entry.async_on_unload(schedules.async_stop)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    await async_setup_panel(hass)
+    await async_setup_panel(hass, entry)
     schedules.async_start()
     return True
 
@@ -106,9 +106,13 @@ async def async_remove_entry(hass: HomeAssistant, entry: ContromeConfigEntry) ->
 async def async_unload_entry(hass: HomeAssistant, entry: ContromeConfigEntry) -> bool:
     """Unload a config entry, the panel goes away with the last one."""
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unloaded and not any(
+    others = any(
         other.entry_id != entry.entry_id and other.state is ConfigEntryState.LOADED
         for other in hass.config_entries.async_entries(DOMAIN)
-    ):
+    )
+    if unloaded and others:
+        # The other entries decide alone now whether the panel is in the sidebar
+        await async_setup_panel(hass, without=entry)
+    elif unloaded:
         async_remove_panel(hass)
     return unloaded

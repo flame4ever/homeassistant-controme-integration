@@ -13,8 +13,10 @@ from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 REQUEST_TIMEOUT = ClientTimeout(total=10)  # 10 Sekunden Timeout
-# Optional reads (system info, scene list) must not delay setup or updates for long
+# Optional reads (system info, room icons) must not delay setup or updates for long
 SHORT_REQUEST_TIMEOUT = ClientTimeout(total=5)
+# A long scene list takes a Controme server more than 10 s
+SCENES_REQUEST_TIMEOUT = ClientTimeout(total=30)
 # Responses are only logged shortened
 MAX_LOGGED_RESPONSE = 200
 

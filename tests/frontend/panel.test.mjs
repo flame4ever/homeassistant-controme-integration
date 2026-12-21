@@ -39,6 +39,7 @@ import {
   steppedValue,
   effectiveTarget,
   groupFloors,
+  visibleRooms,
   meanPerFrame,
   ratioFromValue,
   scalePercent,
@@ -926,3 +927,22 @@ test("history: the player stays at the top while the rooms scroll", () => {
   assert.ok(/\.player \{ height: auto;[^}]*\}\n  \.tl-card-open \{ scroll-margin-top: 172px; \}/.test(source));
 });
 
+test("hidden rooms: left out of every view, a floor without visible rooms goes with them", () => {
+  const room = (id, floorId) => ({ climateId: `climate.r${id}`, key: `climate.r${id}`, name: `R${id}`, roomId: id, floorId, floorIndex: floorId, floorName: `F${floorId}` });
+  const rooms = [room(1, 1), room(2, 1), room(3, 2)];
+  // Nothing hidden (or no answer of the integration yet): every room, the same list
+  assert.equal(visibleRooms(rooms, new Set()), rooms);
+  assert.equal(visibleRooms(rooms, undefined), rooms);
+  const visible = visibleRooms(rooms, new Set(["climate.r2", "climate.r3", "climate.unknown"]));
+  assert.deepEqual(visible.map((entry) => entry.climateId), ["climate.r1"]);
+  assert.deepEqual(groupFloors(visible).map((floor) => floor.key), ["1"]);
+  assert.deepEqual(groupFloors(visibleRooms(rooms, new Set(["climate.r1"]))).map((floor) => [floor.key, floor.rooms.length]), [["1", 1], ["2", 1]]);
+
+  const source = readFileSync(SOURCE_URL, "utf8");
+  // Every view and every lookup of the panel goes through the filtered list
+  assert.equal(source.split("collectRooms(this._hass)").length - 1, 1);
+  assert.ok(source.includes("return visibleRooms(collectRooms(this._hass), this._hiddenEntities);"));
+  assert.ok(source.includes("hidden = Array.isArray(answer?.hidden_entities) ? answer.hidden_entities : [];"));
+  // Hiding is no permission: the allowlist is read and checked as before
+  assert.ok(source.includes("this._writeEntities.has(room.climateId)"));
+});

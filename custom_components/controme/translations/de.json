@@ -106,6 +106,9 @@
                 "data": {
                     "stale_threshold": "Schwelle für veraltete Sensoren",
                     "panel_write_entities": "Räume, die das Panel ändern darf",
+                    "panel_hidden_entities": "Räume, die das Panel nicht zeigt",
+                    "panel_hidden_floors": "Etagen, die das Panel nicht zeigt",
+                    "panel_sidebar": "Controme in der Seitenleiste anzeigen",
                     "set_temperature_mode": "Temperatur am Thermostat einstellen",
                     "temporary_duration": "Dauer des temporären Sollwerts",
                     "relay_outputs": "Relais-Ausgänge (an/aus)"
@@ -113,6 +116,9 @@
                 "data_description": {
                     "stale_threshold": "Minuten ohne Übertragung, nach denen ein Sensor als veraltet gilt (mindestens 5, höchstens 1440, Standard 15).",
                     "panel_write_entities": "Standardmäßig sind alle Räume ausgewählt. Nur die ausgewählten Räume lassen sich im Dashboard-Panel ändern (kurzzeitig anheben, Zeitprogramm), alle anderen sind nur lesbar. Das schützt nur das Panel: Dienste, Automationen und andere Karten werden nicht eingeschränkt, und es ist keine Benutzerrechteverwaltung. Eine umbenannte Entität bleibt auf dieser Liste.",
+                    "panel_hidden_entities": "Standardmäßig ist kein Raum ausgewählt. Die ausgewählten Räume erscheinen im Dashboard-Panel nicht (Übersicht, Details und Verlauf). Ihre Entitäten, ihre Daten und was das Panel ändern darf, bleiben unverändert.",
+                    "panel_hidden_floors": "Die ausgewählten Etagen erscheinen im Dashboard-Panel mit allen ihren Räumen nicht, auch nicht mit Räumen, die später zu einer solchen Etage hinzukommen. Entitäten und Daten bleiben unverändert.",
+                    "panel_sidebar": "Ausgeschaltet hat das Dashboard-Panel keinen Eintrag in der Seitenleiste von Home Assistant und bleibt unter /controme-dashboard erreichbar, zum Beispiel über einen Link im eigenen Dashboard. Bei mehreren Controme-Systemen wird der Eintrag angezeigt, solange er bei einem davon eingeschaltet ist.",
                     "set_temperature_mode": "Was climate.set_temperature (Thermostat-Karte, Automationen, Sprachassistenten) setzt. Dauerhaft ändert wie bisher den Sollwert der aktiven Controme-Temperaturszene. Temporär setzt einen temporären Sollwert, den Controme von selbst beendet, sodass die Szenen und Heizprogramme von Controme unverändert bleiben; controme.reset_temporary_temperature beendet ihn vorzeitig, controme.set_permanent_temperature setzt weiterhin den dauerhaften Sollwert. Das Wochenprogramm des Panels setzt immer den dauerhaften Sollwert.",
                     "temporary_duration": "Minuten, die eine am Thermostat eingestellte Temperatur gilt (1-1440), nur bei \"Temporär\". Bleibt das Feld leer, verwendet Controme seine eigene Standarddauer; das Panel kann dann nicht anzeigen, wann der Wert endet.",
                     "relay_outputs": "Einschalten, wenn die Anlage die Ventile über Relais schaltet (Controme Smart mit Relais-Gateway). Controme meldet die Ausgänge dann als 0 und 1; mit dieser Option zeigen Ventilstellung und Ausgänge 0 % und 100 %. Bei Anlagen, die die Ventilstellung in Prozent melden, ausgeschaltet lassen."

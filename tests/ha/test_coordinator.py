@@ -1,4 +1,5 @@
 """The polling of Controme: room data, outputs, scenes and room icons."""
+import asyncio
 from unittest.mock import patch
 
 import aiohttp
@@ -178,3 +179,82 @@ async def test_room_icons_are_read_rarely_and_errors_keep_them(hass, entry, cont
             assert coordinator.room_icons == {(1, 10): "bath"}
     assert controme.gets("rooms") == 5
     assert controme.gets("temperaturszenen") == 1
+
+
+async def test_slow_scene_list_delays_neither_setup_nor_update(hass, entry, controme):
+    """A long scene list takes Controme more than 10 s: it is read in the background."""
+    from custom_components.controme import coordinator as module
+
+    assert module.SCENES_REQUEST_TIMEOUT.total == 30
+    release = asyncio.Event()
+    timeouts = []
+    read = module.async_get_json
+
+    async def slow(hass_, url, timeout=None):
+        if "temperaturszenen" in url:
+            timeouts.append(timeout)
+            await release.wait()
+        return await read(hass_, url, timeout)
+
+    controme.set("temperaturszenen", json=SCENES)
+    with patch.object(module, "async_get_json", slow):
+        # The setup is done while the scene list is still being read
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        coordinator = entry.runtime_data
+        assert coordinator.scenes is None
+        assert hass.states.get(ROOM_10).state == "heat"
+        assert "scenes" not in hass.states.get(ROOM_10).attributes
+
+        # An update neither waits for the read nor starts a second one
+        coordinator.invalidate_scenes()
+        await coordinator.async_refresh()
+        assert coordinator.last_update_success is True
+        assert len(timeouts) == 1
+        assert timeouts[0] is module.SCENES_REQUEST_TIMEOUT
+
+        release.set()
+        await hass.async_block_till_done(wait_background_tasks=True)
+    # The entities show the list as soon as it is there
+    assert coordinator.scenes == SCENES
+    assert hass.states.get(ROOM_10).attributes["scenes"] == [{"id": 3, "name": "Eco"}]
+    assert hass.states.get("sensor.controme_scenes").state == "1"
+
+
+async def test_scene_read_is_cancelled_with_the_entry(hass, entry, controme):
+    from custom_components.controme import coordinator as module
+
+    never = asyncio.Event()
+    read = module.async_get_json
+
+    async def hanging(hass_, url, timeout=None):
+        if "temperaturszenen" in url:
+            await never.wait()
+        return await read(hass_, url, timeout)
+
+    with patch.object(module, "async_get_json", hanging):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        task = entry.runtime_data._scenes_task
+        assert not task.done()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+    assert task.cancelled()
+
+
+async def test_activating_a_scene_waits_as_long_for_the_list(hass, loaded_entry, controme):
+    from custom_components.controme import api, climate
+
+    controme.set("temperaturszenen", json=SCENES)
+    timeouts = []
+    read = climate.async_get_json
+
+    async def recorded(hass_, url, timeout=None):
+        timeouts.append(timeout)
+        return await read(hass_, url, timeout)
+
+    with patch.object(climate, "async_get_json", recorded):
+        await hass.services.async_call(
+            "controme", "activate_scene", {"entity_id": ROOM_10, "scene_id": 3}, blocking=True
+        )
+    assert timeouts == [api.SCENES_REQUEST_TIMEOUT]
+    assert api.SCENES_REQUEST_TIMEOUT.total == 30
+    assert len(controme.posts) == 1

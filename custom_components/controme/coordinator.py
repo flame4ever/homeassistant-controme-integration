@@ -9,7 +9,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import SHORT_REQUEST_TIMEOUT, async_get_json, rooms_read_url, scenes_read_url
+from .api import (
+    SCENES_REQUEST_TIMEOUT,
+    SHORT_REQUEST_TIMEOUT,
+    async_get_json,
+    rooms_read_url,
+    scenes_read_url,
+)
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -19,6 +25,8 @@ OUTS_REQUEST_TIMEOUT = ClientTimeout(total=5)
 # Scenes change rarely: the list is read during setup, then at most every 10 minutes
 # and with the next update after activate_scene
 SCENES_REFRESH_SECONDS = 600
+# The list is read in the background with SCENES_REQUEST_TIMEOUT, so a long list
+# delays neither the setup nor an update
 # The room icons from /rooms/ are only cosmetic and read as rarely as the scenes
 ROOM_ICONS_REFRESH_SECONDS = 600
 
@@ -50,6 +58,7 @@ class ContromeDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
         # Last scene list from /temperaturszenen/ (None until it was read once)
         self.scenes: list | None = None
         self._scenes_read_at: float | None = None
+        self._scenes_task = None
         # Icon names from /rooms/ by (floor ID, room ID), empty until they were read once
         self.room_icons: dict = {}
         self._room_icons_read_at: float | None = None
@@ -103,7 +112,7 @@ class ContromeDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             ) from err
 
         await self._async_add_outputs(session, data)
-        await self._async_update_scenes()
+        self._async_update_scenes()
         await self._async_update_room_icons()
         return data
 
@@ -111,23 +120,38 @@ class ContromeDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
         """Read the scene list again with the next update (e.g. after activate_scene)."""
         self._scenes_read_at = None
 
-    async def _async_update_scenes(self) -> None:
-        """Read the scene list, throttled to SCENES_REFRESH_SECONDS.
+    def _async_update_scenes(self) -> None:
+        """Start reading the scene list in the background, throttled to SCENES_REFRESH_SECONDS.
 
-        The scenes are optional: errors keep the last list and never fail the
-        update; a failed read is retried after the same interval.
+        The update does not wait for it. While a read is running no second one starts;
+        a failed read is retried after the same interval.
         """
         now = self.hass.loop.time()
         if self._scenes_read_at is not None and now - self._scenes_read_at < SCENES_REFRESH_SECONDS:
             return
+        if self._scenes_task is not None and not self._scenes_task.done():
+            return
         self._scenes_read_at = now
+        self._scenes_task = self.config_entry.async_create_background_task(
+            self.hass, self._async_read_scenes(), name=f"{DOMAIN} scene list"
+        )
+
+    async def _async_read_scenes(self) -> None:
+        """Read the scene list and tell the entities if it changed.
+
+        The scenes are optional: errors keep the last list and never fail an update.
+        """
         scenes = await async_get_json(
-            self.hass, scenes_read_url(self._base_url, self._house_id), SHORT_REQUEST_TIMEOUT
+            self.hass, scenes_read_url(self._base_url, self._house_id), SCENES_REQUEST_TIMEOUT
         )
         if not isinstance(scenes, list):
             _LOGGER.debug("Could not read the scene list, keeping the last one")
             return
+        changed = scenes != self.scenes
         self.scenes = scenes
+        # Before the first update there is no data for the entities to show yet
+        if changed and self.data is not None:
+            self.async_update_listeners()
 
     async def _async_add_outputs(self, session, data) -> None:
         """Add the output (valve) values of each room as "ausgang" to the room data.

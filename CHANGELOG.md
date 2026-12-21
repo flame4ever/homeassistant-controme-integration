@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.9.0 (2026-12-21)
+
+### New Features
+- **Hide rooms and floors in the panel** (#50): the new options "Rooms the panel does not show" and "Floors the panel does not show" leave rooms or whole floors out of the Übersicht, Details and Verlauf. Entities, their data and what the panel may change stay as they are. A hidden floor also hides rooms that are added to it later.
+- **Panel without a sidebar entry** (#51): with the new option "Show Controme in the sidebar" switched off, the panel has no entry in the sidebar of Home Assistant and stays reachable at `/controme-dashboard`, for example from a link in your own dashboard.
+
+### Fixes
+- **Long scene lists** (#47): the scene list is read with a timeout of 30 seconds instead of 5 and in the background. Systems with many scenes, where Controme needs more than 5 seconds for the list, get their scenes again, and neither the start nor the regular update waits for the list. `controme.activate_scene` waits up to 30 seconds for the list too.
+
+### Notes
+- Nothing is hidden and the sidebar entry is shown by default, so the panel looks the same after the update.
+- With several Controme systems there is still one panel: it is in the sidebar as long as one of them has "Show Controme in the sidebar" switched on.
+- Right after a start the attribute `scenes` and the scene sensor can be empty for a few seconds, until the list is there.
+- The demo GIFs in the README are unchanged, the panel looks the same in this version.
+- Workflows: `actions/checkout`, `actions/setup-python` and `actions/setup-node` 7.
+
 ## 2.8.1 (2026-12-10)
 
 ### Changes

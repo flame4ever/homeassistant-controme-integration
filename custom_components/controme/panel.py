@@ -5,9 +5,10 @@ from pathlib import Path
 
 from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
 
-from .const import DOMAIN
+from .const import CONF_PANEL_SIDEBAR, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -20,6 +21,8 @@ FRONTEND_DIR = Path(__file__).parent / "frontend"
 FRONTEND_FILE = FRONTEND_DIR / "controme-panel.js"
 # Static paths cannot be removed again, so they are only registered once per HA run
 DATA_STATIC_REGISTERED = f"{DOMAIN}_panel_static_registered"
+# Whether the registered panel has a sidebar entry
+DATA_SIDEBAR = f"{DOMAIN}_panel_sidebar"
 
 
 def _frontend_hash() -> str:
@@ -27,8 +30,33 @@ def _frontend_hash() -> str:
     return hashlib.sha256(FRONTEND_FILE.read_bytes()).hexdigest()[:12]
 
 
-async def async_setup_panel(hass: HomeAssistant) -> None:
-    """Register the static path once and the panel if it is not there (first entry, reload)."""
+def sidebar_wanted(
+    hass: HomeAssistant, entry: ConfigEntry | None = None, without: ConfigEntry | None = None
+) -> bool:
+    """Return whether the panel gets a sidebar entry.
+
+    There is one panel for all config entries: it is in the sidebar as long as one loaded
+    entry (or the one being set up) wants it there, which is the default.
+    """
+    entries = [
+        candidate
+        for candidate in hass.config_entries.async_entries(DOMAIN)
+        if candidate is not without
+        and (candidate is entry or candidate.state is ConfigEntryState.LOADED)
+    ]
+    return not entries or any(
+        candidate.options.get(CONF_PANEL_SIDEBAR, True) for candidate in entries
+    )
+
+
+async def async_setup_panel(
+    hass: HomeAssistant, entry: ConfigEntry | None = None, without: ConfigEntry | None = None
+) -> None:
+    """Register the static path once and the panel if it is not there (first entry, reload).
+
+    A panel that is there is registered again if its sidebar entry has to appear or go.
+    Without a sidebar entry it stays reachable at its address.
+    """
     try:
         version = await hass.async_add_executor_job(_frontend_hash)
     except OSError as err:
@@ -43,14 +71,18 @@ async def async_setup_panel(hass: HomeAssistant) -> None:
             [StaticPathConfig(STATIC_URL, str(FRONTEND_DIR), cache_headers=True)]
         )
 
+    sidebar = sidebar_wanted(hass, entry, without)
     if frontend.async_panel_exists(hass, PANEL_URL_PATH):
-        return
+        if hass.data.get(DATA_SIDEBAR, True) == sidebar:
+            return
+        frontend.async_remove_panel(hass, PANEL_URL_PATH)
+    hass.data[DATA_SIDEBAR] = sidebar
     await panel_custom.async_register_panel(
         hass,
         frontend_url_path=PANEL_URL_PATH,
         webcomponent_name=PANEL_ELEMENT,
-        sidebar_title=PANEL_TITLE,
-        sidebar_icon=PANEL_ICON,
+        sidebar_title=PANEL_TITLE if sidebar else None,
+        sidebar_icon=PANEL_ICON if sidebar else None,
         module_url=f"{STATIC_URL}/{FRONTEND_FILE.name}?v={version}",
         require_admin=False,
     )

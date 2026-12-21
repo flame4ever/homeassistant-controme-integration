@@ -537,6 +537,9 @@ def run_setup_entry(info_response):
         async def async_forward_entry_setups(self, entry, platforms):
             self.forwarded = platforms
 
+        def async_entries(self, domain):
+            return []
+
     entry = make_entry()
     entry.add_update_listener = lambda listener: None
     entry.async_on_unload = lambda func: None
@@ -673,10 +676,23 @@ class FakeLoop:
         return self.now
 
 
+class BackgroundEntry:
+    """A config entry whose background tasks run at once (the fake session never waits)."""
+
+    def async_create_background_task(self, hass, coroutine, name=None):
+        try:
+            coroutine.send(None)
+        except StopIteration:
+            return type("Task", (), {"done": lambda self: True})()
+        raise AssertionError("the scene read had to wait")
+
+
 def make_real_coordinator():
     from custom_components.controme import coordinator as coordinator_module
     real = coordinator_module.ContromeDataUpdateCoordinator(None, make_entry(), BASE, "1")
     real.hass = type("Hass", (), {"loop": FakeLoop()})()
+    real.config_entry = BackgroundEntry()
+    real.data = None
     return real, coordinator_module
 
 
@@ -695,7 +711,8 @@ def test_coordinator_scenes_throttled():
     assert real.scenes is None
     data, reads = update(real, FakeResponse(payload=LIVE_SCENES))
     assert reads == ["http://controme.local/get/json/v1/1/temperaturszenen/"]
-    assert SESSION.get_timeouts[-1].total == 5
+    # 30 s for a long scene list, read in the background
+    assert SESSION.get_timeouts[SESSION.gets.index(reads[0])].total == 30
     assert real.scenes == LIVE_SCENES and len(data) == 11
     # A second update before 10 minutes does not read the list
     real.hass.loop.now += module.SCENES_REFRESH_SECONDS - 1
@@ -733,7 +750,7 @@ def test_coordinator_scene_errors_keep_list():
 
 # S7-04: panel registration
 def panel_entry(entry_id, state="LOADED"):
-    return type("Entry", (), {"entry_id": entry_id, "state": state})()
+    return type("Entry", (), {"entry_id": entry_id, "state": state, "options": {}})()
 
 
 def test_panel_registration():
@@ -801,7 +818,7 @@ def test_panel_missing_file_does_not_fail_setup():
 def test_manifest_dependencies_and_version():
     manifest = json.loads((ha_stubs.ROOT / "custom_components" / "controme" / "manifest.json")
                           .read_text(encoding="utf-8"))
-    assert manifest["version"] == "2.8.1"
+    assert manifest["version"] == "2.9.0"
     # The panel needs all four, so none of them is only an after_dependency
     assert manifest["dependencies"] == ["frontend", "http", "panel_custom", "websocket_api"]
     assert "after_dependencies" not in manifest

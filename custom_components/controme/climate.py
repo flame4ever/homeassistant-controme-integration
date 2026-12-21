@@ -28,6 +28,7 @@ from homeassistant.util import slugify
 
 from .api import (
     ContromeAuthError,
+    SCENES_REQUEST_TIMEOUT,
     async_get_json,
     async_post,
     room_write_url,
@@ -585,7 +586,9 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
         self._check_entry_loaded()
         self._check_real_room()
 
-        scenes = await async_get_json(self.hass, scenes_read_url(self._base_url, self._house_id))
+        scenes = await async_get_json(
+            self.hass, scenes_read_url(self._base_url, self._house_id), SCENES_REQUEST_TIMEOUT
+        )
         labels, target_label = self._scene_labels()
         problem = check_scene_for_room(scenes, scene_id, target_label, [label for _f, _r, label in labels])
         if problem is not None:

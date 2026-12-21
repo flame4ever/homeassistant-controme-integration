@@ -24,6 +24,12 @@ MAX_STALE_THRESHOLD: Final = 1440
 # Option: climate entities the dashboard panel may write to. Missing = every room of the entry,
 # an empty list = everything is read only
 CONF_PANEL_WRITE_ENTITIES: Final = "panel_write_entities"
+# Options: rooms (entity registry IDs of their climate entities) and floors (floor IDs as text)
+# the dashboard panel does not show. The entities themselves stay as they are
+CONF_PANEL_HIDDEN_ENTITIES: Final = "panel_hidden_entities"
+CONF_PANEL_HIDDEN_FLOORS: Final = "panel_hidden_floors"
+# Option: show the panel in the sidebar of Home Assistant. Missing = shown
+CONF_PANEL_SIDEBAR: Final = "panel_sidebar"
 
 # Option: what climate.set_temperature sends, the permanent target ("soll", the default)
 # or a temporary one ("ziel")
