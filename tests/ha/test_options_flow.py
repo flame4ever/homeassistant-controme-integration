@@ -8,7 +8,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.controme.const import DOMAIN
 
-from .conftest import ENTRY_DATA, ROOM_10, ROOM_11
+from .conftest import ENTRY_DATA, ROOM_10, ROOM_11, refresh, room, setup_entry
 
 THRESHOLD = "stale_threshold"
 ROOMS = "panel_write_entities"
@@ -18,8 +18,9 @@ RELAY = "relay_outputs"
 HIDDEN = "panel_hidden_entities"
 HIDDEN_FLOORS = "panel_hidden_floors"
 SIDEBAR = "panel_sidebar"
-# What the form shows for the options that hide something, if nothing is hidden
-SHOWN = {HIDDEN: [], HIDDEN_FLOORS: [], SIDEBAR: True}
+RETURNS = "return_sensors"
+# What the form shows if nothing is hidden and no return sensor is chosen
+SHOWN = {HIDDEN: [], HIDDEN_FLOORS: [], SIDEBAR: True, RETURNS: []}
 
 
 def _suggested(result, field: str):
@@ -333,3 +334,114 @@ async def test_floor_without_a_name_is_offered_by_its_id(hass, entry, controme):
     await hass.async_block_till_done()
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert [option["label"] for option in _floor_options(result)] == ["Floor 1", "2", "Floor 3", "Floor 4", "Floor 5"]
+
+
+# --- return sensors -------------------------------------------------------------------
+
+SENSOR_2 = "28_00_00_00_00_00_00_02"
+SENSOR_3 = "28_00_00_00_00_00_00_03"
+SENSOR_5 = "28_00_00_00_00_00_00_05"
+
+
+def _return_options(result) -> dict:
+    """The sensors the form offers as {ID: label}."""
+    selector = next(value for key, value in result["data_schema"].schema.items() if key == RETURNS)
+    return {option["value"]: option["label"] for option in selector.config["options"]}
+
+
+async def test_return_sensors_on_offer(hass, entry, controme, temps):
+    room(temps, 10)["sensoren"][1]["beschreibung"] = "Rücklauf Room 10"
+    room(temps, 10)["sensoren"][2]["beschreibung"] = "LuftFeuchte Room 10"
+    room(temps, 11)["sensoren"][2]["beschreibung"] = None
+    temps.append({"id": 9, "etagenname": "Dach", "temperatur": 20.0, "sensoren": [
+        {"name": "28_99", "beschreibung": "Estrich", "wert": 25.0}]})
+    await setup_entry(hass, entry)
+    offered = _return_options(await hass.config_entries.options.async_init(entry.entry_id))
+    assert offered[SENSOR_5] == f"Floor 1 / Room 11: Sensor 5 Room 11 ({SENSOR_5})"
+    assert offered["28_00_00_00_00_00_00_06"] == "Floor 1 / Room 11: 28_00_00_00_00_00_00_06"
+    assert offered["28_99"] == "Dach: Estrich (28_99)"
+    # Neither the room temperature sensors nor recognized return sensors nor humidity sensors
+    assert not {"28_00_00_00_00_00_00_01", SENSOR_2, SENSOR_3, "28_00_00_00_00_00_00_04"} & set(offered)
+
+
+async def test_return_sensors_are_stored_and_deselected(hass, loaded_entry):
+    entity_id = "sensor.controme_room_11_return"
+    assert hass.states.get(entity_id) is None
+    result = await _submit(hass, loaded_entry, {THRESHOLD: 15, ROOMS: _climates(hass), RETURNS: [SENSOR_5]})
+    assert result["data"] == {THRESHOLD: 15, RETURNS: [SENSOR_5]}
+    # Saving reloads the entry, the entity is there
+    assert hass.states.get(entity_id).state == "34.31"
+
+    result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
+    assert _defaults(result)[RETURNS] == [SENSOR_5]
+    result = await _configure(hass, result["flow_id"], {THRESHOLD: 15, ROOMS: _climates(hass), RETURNS: []})
+    assert result["data"] == {THRESHOLD: 15}
+    assert hass.states.get(entity_id).state == "unavailable"
+
+
+async def test_chosen_return_sensor_that_is_not_reported_stays(hass, loaded_entry, temps):
+    await _submit(hass, loaded_entry, {THRESHOLD: 15, ROOMS: _climates(hass), RETURNS: [SENSOR_5]})
+    del room(temps, 11)["sensoren"][1]
+    await refresh(hass, loaded_entry)
+    result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
+    assert _defaults(result)[RETURNS] == [SENSOR_5]
+    assert _return_options(result)[SENSOR_5] == SENSOR_5
+    result = await _configure(hass, result["flow_id"], {THRESHOLD: 20, ROOMS: _climates(hass), RETURNS: [SENSOR_5]})
+    assert result["data"] == {THRESHOLD: 20, RETURNS: [SENSOR_5]}
+    # It can be deselected too
+    result = await _submit(hass, loaded_entry, {THRESHOLD: 20, ROOMS: _climates(hass), RETURNS: []})
+    assert result["data"] == {THRESHOLD: 20}
+
+
+async def test_chosen_humidity_sensor_can_be_deselected(hass, entry, controme, temps):
+    """A humidity sensor is not offered, but one that is stored stays visible."""
+    room(temps, 10)["sensoren"][2]["beschreibung"] = "LuftFeuchte Room 10"
+    hass.config_entries.async_update_entry(entry, options={RETURNS: [SENSOR_3]})
+    await setup_entry(hass, entry)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert _defaults(result)[RETURNS] == [SENSOR_3]
+    assert _return_options(result)[SENSOR_3] == f"Floor 1 / Room 10: LuftFeuchte Room 10 ({SENSOR_3})"
+    result = await _configure(hass, result["flow_id"], {THRESHOLD: 15, ROOMS: _climates(hass), RETURNS: []})
+    assert result["data"] == {THRESHOLD: 15}
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert SENSOR_3 not in _return_options(result)
+
+
+async def test_chosen_return_sensor_that_is_recognized_now_stays(hass, entry, controme, temps):
+    """It is no longer offered, but still a return sensor if its description changes back."""
+    room(temps, 11)["sensoren"][1]["beschreibung"] = "Rücklauf Room 11"
+    hass.config_entries.async_update_entry(entry, options={RETURNS: [SENSOR_5]})
+    await setup_entry(hass, entry)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert SENSOR_5 not in _return_options(result)
+    result = await _configure(hass, result["flow_id"], {THRESHOLD: 15, ROOMS: _climates(hass), RETURNS: [SENSOR_2]})
+    assert result["data"] == {THRESHOLD: 15, RETURNS: [SENSOR_2, SENSOR_5]}
+
+
+async def test_without_data_the_chosen_return_sensors_stay(hass):
+    entry = MockConfigEntry(domain=DOMAIN, data=dict(ENTRY_DATA), options={RETURNS: [SENSOR_5]})
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert RETURNS not in result["data_schema"].schema
+    result = await _configure(hass, result["flow_id"], {THRESHOLD: 60})
+    assert result["data"] == {THRESHOLD: 60, RETURNS: [SENSOR_5]}
+
+
+async def test_malformed_sensors_do_not_break_the_form(hass, entry, controme, temps):
+    room(temps, 11)["sensoren"] += [
+        None, "text", {}, {"name": None}, {"name": {"a": 1}}, {"name": " "}, {"name": 5},
+        {"name": "28_91", "beschreibung": {"a": 1}, "wert": {"b": 2}, "raumtemperatursensor": {}},
+    ]
+    room(temps, 6)["sensoren"] = "text"
+    await setup_entry(hass, entry)
+    assert entry.state is ConfigEntryState.LOADED
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    offered = _return_options(result)
+    assert offered["28_91"] == "Floor 1 / Room 11: 28_91"
+    assert {name for name, label in offered.items() if "Room 11" in label} == {
+        SENSOR_5, "28_00_00_00_00_00_00_06", "28_91"}
+    result = await _configure(hass, result["flow_id"], {THRESHOLD: 15, ROOMS: _climates(hass), RETURNS: ["28_91"]})
+    assert result["data"] == {THRESHOLD: 15, RETURNS: ["28_91"]}
+    assert entry.state is ConfigEntryState.LOADED
+    state = hass.states.get("sensor.controme_room_11_return")
+    assert state.state == "unavailable"

@@ -437,6 +437,18 @@ def test_room_sensor_prefix_never_collides_with_return():
     assert not any(uid.startswith("1_1_10_sensor_28_00_00_00_00_00_00_02") for uid in new)
 
 
+def test_chosen_return_sensors_keep_all_other_ids():
+    data = snapshot_data()
+    before = entity_ids(collect_entities(data))
+    entry = make_entry()
+    entry.options = {"return_sensors": ["28_00_00_00_00_00_00_05"]}
+    chosen = {item._attr_unique_id: item.entity_id
+              for item in sensor._build_room_sensors(FakeCoordinator(data), entry)}
+    new = {uid: eid for uid, eid in chosen.items() if uid not in before}
+    assert new == {"1_1_11_return_28_00_00_00_00_00_00_05": "sensor.controme_room_11_return"}
+    assert all(before[uid] == eid for uid, eid in chosen.items() if uid not in new)
+
+
 # S6-05: hub sw_version/hw_version from /info/
 SESSION = ha_stubs.SESSION
 FakeResponse = ha_stubs.FakeResponse

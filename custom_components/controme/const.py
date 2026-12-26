@@ -40,6 +40,9 @@ SET_TEMPERATURE_TEMPORARY: Final = "temporary"
 CONF_TEMPORARY_DURATION: Final = "temporary_duration"
 # Option: the outputs are relays that report 0/1, shown as 0/100 %
 CONF_RELAY_OUTPUTS: Final = "relay_outputs"
+# Option: names (IDs) of the sensors that are return sensors although their description does not
+# say so. Missing = only what is_return_sensor recognizes
+CONF_RETURN_SENSORS: Final = "return_sensors"
 
 # Entity services of the climate entities
 SERVICE_SET_TEMPORARY_TEMPERATURE: Final = "set_temporary_temperature"

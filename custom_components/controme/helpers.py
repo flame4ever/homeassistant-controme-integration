@@ -214,6 +214,11 @@ ROOM_SENSOR_TEMPERATURE = re.compile(r"temp", re.IGNORECASE)
 ROOM_SENSOR_KIND_HUMIDITY = "humidity"
 ROOM_SENSOR_KIND_TEMPERATURE = "temperature"
 
+def is_room_temperature_sensor(sensor: dict[str, Any]) -> bool:
+    """Return True for the sensor whose value is the room temperature ("temperatur")."""
+    room_sensor = sensor.get("raumtemperatursensor")
+    return room_sensor is True or (isinstance(room_sensor, str) and room_sensor.strip().lower() == "true")
+
 def classify_room_sensor(sensor: Any) -> Optional[str]:
     """Return "humidity" or "temperature" for a further sensor of a room, else None.
 
@@ -226,8 +231,7 @@ def classify_room_sensor(sensor: Any) -> Optional[str]:
     name = sensor.get("name")
     if not isinstance(name, str) or not name.strip():
         return None
-    room_sensor = sensor.get("raumtemperatursensor")
-    if room_sensor is True or (isinstance(room_sensor, str) and room_sensor.strip().lower() == "true"):
+    if is_room_temperature_sensor(sensor):
         return None
     description = sensor.get("beschreibung")
     if not isinstance(description, str) or is_return_sensor(description):
@@ -239,6 +243,54 @@ def classify_room_sensor(sensor: Any) -> Optional[str]:
     if temperature and not humidity:
         return ROOM_SENSOR_KIND_TEMPERATURE
     return None
+
+def is_return_flow(sensor: dict[str, Any], selected: Any) -> bool:
+    """Return True if a sensor is a return sensor: by its description or chosen in the options.
+
+    `selected` are the chosen sensor names (IDs). The room temperature sensor cannot be chosen.
+    """
+    description = sensor.get("beschreibung")
+    if isinstance(description, str) and is_return_sensor(description):
+        return True
+    name = sensor.get("name")
+    return isinstance(name, str) and name in selected and not is_room_temperature_sensor(sensor)
+
+def return_sensor_choices(data: list[dict[str, Any]] | None, selected: list[str]) -> list[tuple[str, str]]:
+    """Return (name, label) of the sensors that can be chosen as return sensors, each name once.
+
+    Left out are room temperature sensors, sensors recognized by their description and
+    humidity sensors, the latter only while they are not chosen. Chosen sensors that are not
+    reported at the moment are kept, labelled with their name.
+    """
+    choices = {}
+    reported = set()
+    for floor in data or []:
+        if not isinstance(floor, dict):
+            continue
+        rooms = floor.get("raeume")
+        rooms = [room for room in rooms if isinstance(room, dict)] if isinstance(rooms, list) else []
+        floor = {**floor, "raeume": rooms}
+        floor_name = floor.get("etagenname") or floor.get("id")
+        for _floor_id, room_id, room in iter_rooms([floor]):
+            # A floor without rooms is its own room
+            place = floor_name if room is floor else f"{floor_name} / {room.get('name') or room_id}"
+            sensors = room.get("sensoren")
+            for sensor in sensors if isinstance(sensors, list) else []:
+                name = sensor.get("name") if isinstance(sensor, dict) else None
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                reported.add(name)
+                if is_room_temperature_sensor(sensor) or is_return_flow(sensor, ()):
+                    continue
+                if classify_room_sensor(sensor) == ROOM_SENSOR_KIND_HUMIDITY and name not in selected:
+                    continue
+                description = sensor.get("beschreibung")
+                label = f"{description} ({name})" if isinstance(description, str) and description else name
+                choices.setdefault(name, f"{place}: {label}")
+    for name in selected:
+        if name not in reported:
+            choices[name] = name
+    return list(choices.items())
 
 def to_float(value: Any) -> Optional[float]:
     """Convert an API value to float, returning None for missing or non-numeric values."""

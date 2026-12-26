@@ -171,6 +171,31 @@ def test_classify_room_sensor(sensor, expected):
     assert helpers.classify_room_sensor(sensor) == expected
 
 
+@pytest.mark.parametrize(
+    ("sensor", "expected"),
+    [
+        ({"name": "a", "beschreibung": "Estrich"}, True),
+        ({"name": "a", "beschreibung": None}, True),
+        ({"name": "a", "beschreibung": {"b": 1}}, True),
+        ({"name": "b", "beschreibung": "Estrich"}, False),
+        ({"name": "b", "beschreibung": "Rücklauf Bad"}, True),
+        ({"name": "a", "beschreibung": "Estrich", "raumtemperatursensor": True}, False),
+        ({"name": {"a": 1}, "beschreibung": "Estrich"}, False),
+        ({}, False),
+    ],
+)
+def test_is_return_flow(sensor, expected):
+    assert helpers.is_return_flow(sensor, ["a"]) is expected
+
+
+def test_return_sensor_choices_skip_malformed_data():
+    data = ["no floor", {"id": 1, "etagenname": "EG", "raeume": ["no room", {"id": 2, "name": "Bad", "sensoren": 5}, {
+        "id": 3, "sensoren": [{"name": "a", "beschreibung": "Estrich"}, {"name": "a", "beschreibung": "Twice"}]}]},
+        {"id": 4, "raeume": None}]
+    assert helpers.return_sensor_choices(data, ["gone"]) == [("a", "EG / 3: Estrich (a)"), ("gone", "gone")]
+    assert helpers.return_sensor_choices(None, []) == []
+
+
 # --- hub info -------------------------------------------------------------------------
 
 @pytest.mark.parametrize(

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### New Features
+- **Additional return sensors** (#54): the new option "Additional return sensors" gives sensors a return temperature entity although their Controme description does not name the return flow. The choice is stored by sensor ID; nothing changes until a sensor is selected.
+
 ## 2.9.0 (2026-12-21)
 
 ### New Features
