@@ -171,6 +171,7 @@ async def test_return_sensor(hass, loaded_entry, temps):
     ("description", "is_return"),
     [("Rücklauf Bad", True), ("Galerie RL", True), ("Return kitchen", True), ("rücklauf", True),
      ("Hülsenfühler Room 11", True), ("Hülsenfühler Vorlauf", False),
+     ("bathroom_rl", True), ("Rückläufe Bad", True), ("bad_rl_temp", False), ("Karl", False),
      ("Vorlauf", False), ("Girl", False), ("Returning", False), (None, False)],
 )
 async def test_return_sensor_by_description(hass, entry, controme, temps, description, is_return):

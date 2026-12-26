@@ -185,23 +185,27 @@ def is_synthetic_room(data: Optional[List[Dict[str, Any]]], room: Dict[str, Any]
     """Return True if the room has no own room ID (room-less floor or room without ID)."""
     return room.get("id") is None or any(floor is room for floor in data or [])
 
-# Return sensors are described e.g. as "Rücklauf Bad", "Galerie RL" or "Return Kitchen"
+# Return sensors are described e.g. as "Rücklauf Bad", "Galerie RL", "bathroom_rl" or "Return Kitchen"
 def is_return_sensor(description: Optional[str]) -> bool:
     """Return True if a sensor description names a return flow (Rücklauf) sensor."""
     if not description:
         return False
     # Umlauts may come as letter plus combining mark
     description = unicodedata.normalize("NFC", description)
-    # The abbreviation "RL" is only matched as a separate word in capitals
+    # In capitals the abbreviation "RL" is matched as a separate word whatever else is named
     if re.search(r"\bRL\b", description):
         return True
     if re.search(r"rücklauf|ruecklauf|\breturn\b", description, re.IGNORECASE):
         return True
-    # Newer firmware names the return sensors after their kind ("Hülsenfühler Büro").
-    # A sleeve sensor that names the flow ("Vorlauf") is none, and one that names a quantity
+    # Newer firmware names the return sensors after their kind ("Hülsenfühler Büro"), others
+    # use the plural ("Rückläufe Bad") or "rl" between "_", "-" or spaces ("bathroom_rl").
+    # Such a sensor that names the flow ("Vorlauf") is none, and one that names a quantity
     # ("Hülsenfühler Temperatur ...") stays the further room sensor it was before
     return (
-        re.search(r"hülsenfühler|huelsenfuehler", description, re.IGNORECASE) is not None
+        re.search(
+            r"hülsenfühler|huelsenfuehler|rückläufe|ruecklaeufe|(?:^|[\s_-])rl(?:$|[\s_-])",
+            description, re.IGNORECASE,
+        ) is not None
         and re.search(r"vorlauf", description, re.IGNORECASE) is None
         and ROOM_SENSOR_TEMPERATURE.search(description) is None
         and ROOM_SENSOR_HUMIDITY.search(description) is None

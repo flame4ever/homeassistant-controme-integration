@@ -5,6 +5,9 @@
 ### New Features
 - **Additional return sensors** (#54): the new option "Additional return sensors" gives sensors a return temperature entity although their Controme description does not name the return flow. The choice is stored by sensor ID; nothing changes until a sensor is selected.
 
+### Changes
+- **Return sensors recognized by more descriptions** (#54): "rl" in any case as a separate word (e.g. "bathroom_rl") and the plural "Rückläufe" are recognized too. Sensors with such a description that were skipped before get a new return temperature entity after the update; existing entities stay as they are.
+
 ## 2.9.0 (2026-12-21)
 
 ### New Features

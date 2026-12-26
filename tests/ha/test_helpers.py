@@ -111,7 +111,7 @@ def test_outputs():
 @pytest.mark.parametrize(
     ("description", "expected"),
     [("Rücklauf Bad", True), ("RÜCKLAUF", True), ("Galerie RL", True), ("RL Küche", True),
-     ("Return Kitchen", True), ("return", True), ("Girl", False), ("rl", False), ("Returned", False),
+     ("Return Kitchen", True), ("return", True), ("Girl", False), ("rl", True), ("Returned", False),
      ("Vorlauf", False), ("", False), (None, False),
      # Written without umlauts, and the name of the sensor kind newer firmware uses
      ("Ruecklauf Bad", True), ("Hülsenfühler Büro", True), ("HÜLSENFÜHLER", True),
@@ -120,7 +120,14 @@ def test_outputs():
      # Earlier versions created these as further room sensors, they keep their entity
      ("Hülsenfühler Temperatur Büro", False), ("Hülsenfühler Feuchte", False),
      # The return flow wins as before
-     ("Hülsenfühler Rücklauf Temp", True)],
+     ("Hülsenfühler Rücklauf Temp", True),
+     # "rl" as a separate word in any case, and the plural
+     ("bathroom_rl", True), ("RL_Bad", True), ("bad-rl", True), ("Bad rl 1", True), ("Bad_Rl_1", True),
+     ("Rückläufe Bad", True), ("RUECKLAEUFE", True), ("Ru\u0308ckla\u0308ufe", True),
+     ("Karl", False), ("Perle", False), ("Karl-Heinz", False), ("girl_1", False), ("rl1", False),
+     # These stay further room sensors too, "RL" in capitals is recognized as before
+     ("bad_rl_temp", False), ("Rückläufe Temperatur", False), ("rl_feuchte", False),
+     ("Vorlauf_rl", False), ("Temp RL", True)],
 )
 def test_is_return_sensor(description, expected):
     assert helpers.is_return_sensor(description) is expected
