@@ -355,7 +355,7 @@ _MODULES = [
     "homeassistant.components.http",
     "homeassistant.components", "homeassistant.components.climate",
     "homeassistant.components.sensor", "homeassistant.components.binary_sensor",
-    "homeassistant.util", "homeassistant.util.dt", "voluptuous", "aiohttp",
+    "homeassistant.data_entry_flow", "homeassistant.util", "homeassistant.util.dt", "voluptuous", "aiohttp",
 ]
 
 
