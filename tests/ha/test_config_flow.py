@@ -1,12 +1,13 @@
 """Config flow: every step, every error with recovery, every abort (options: test_options_flow.py)."""
 import json
+import logging
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import aiohttp
 import pytest
 from homeassistant import config_entries
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -19,7 +20,7 @@ from custom_components.controme.config_flow import (
 )
 from custom_components.controme.const import DOMAIN
 
-from .conftest import BASE, ENTRY_DATA, PASSWORD, USER, Controme, read_url
+from .conftest import BASE, ENTRY_DATA, PASSWORD, USER, Controme, read_url, write_url
 
 SCAN = "custom_components.controme.config_flow.scan_network"
 HOST = "controme.test"
@@ -29,6 +30,8 @@ FORMATTED_MAC = "aa:bb:cc:dd:ee:ff"
 DHCP_IP = "10.20.30.40"
 CREDENTIALS = {"user": USER, "password": PASSWORD, "haus_id": "1"}
 MANUAL = {"api_url": BASE, **CREDENTIALS}
+# The choice after refused credentials
+MENU = ["correct_credentials", "continue_anyway"]
 TRANSLATIONS = json.loads(
     (Path(__file__).parents[2] / "custom_components" / "controme" / "translations" / "en.json")
     .read_text(encoding="utf-8")
@@ -650,7 +653,7 @@ async def test_reconfigure_same_address_new_password(hass, controme, entry):
 
 def test_flow_errors_and_aborts_are_translated():
     config = TRANSLATIONS["config"]
-    assert {"cannot_connect", "invalid_haus_id", "no_systems_found"} <= set(config["error"])
+    assert {"cannot_connect", "invalid_auth", "invalid_haus_id", "no_systems_found"} <= set(config["error"])
     assert {
         "already_configured", "already_in_progress", "cannot_connect", "reauth_successful",
         "reconfigure_successful",
@@ -658,8 +661,17 @@ def test_flow_errors_and_aborts_are_translated():
     assert config["flow_title"] == "{name}"
     assert {
         "user", "manual_entry", "credentials", "select_system", "reauth_confirm", "reconfigure",
+        "credentials_refused",
     } <= set(config["step"])
     assert "init" in TRANSLATIONS["options"]["step"]
+
+
+@pytest.mark.parametrize("language", ["en", "de"])
+def test_the_menu_for_refused_credentials_is_translated(language):
+    path = Path(__file__).parents[2] / "custom_components" / "controme" / "translations" / f"{language}.json"
+    menu = json.loads(path.read_text(encoding="utf-8"))["config"]["step"]["credentials_refused"]
+    assert menu["title"] and menu["description"]
+    assert set(menu["menu_options"]) == set(MENU)
 
 
 # --- helpers of the flow --------------------------------------------------------------
@@ -739,3 +751,224 @@ async def test_credentials_keep_the_entered_values_after_an_error(hass, controme
     controme.set("temps", json=[])
     result = await hass.config_entries.flow.async_configure(result["flow_id"], dict(CREDENTIALS))
     _assert_created(result)
+
+
+# --- credential check -----------------------------------------------------------------
+
+CHECK_URL = write_url("roomoffset", 99999)
+NOT_CHECKED = "The Controme credentials could not be checked"
+NEW = {"user": "new-user", "password": "new-pw"}
+STEPS = ["credentials", "manual_entry", "select_system", "reauth_confirm", "reconfigure"]
+# What the form keeps after an error
+KEPT = {
+    "credentials": {"user": "new-user", "haus_id": "1"},
+    "manual_entry": {"api_url": BASE, "user": "new-user", "haus_id": "1"},
+    "select_system": {"api_url": HOST, "user": "new-user", "haus_id": "1"},
+    "reauth_confirm": {"user": "new-user"},
+    "reconfigure": {"api_url": BASE, "user": "new-user"},
+}
+UNCLEAR = [
+    {"status": 200, "text": "{}"},
+    {"status": 401},
+    {"status": 500},
+    {"exc": TimeoutError()},
+    {"exc": aiohttp.ClientConnectionError("new-user:new-pw")},
+]
+UNCLEAR_IDS = ["http-200", "http-401", "http-500", "timeout", "connection-error"]
+
+
+@pytest.fixture(params=STEPS)
+async def form(request, hass, controme, scan):
+    """Every step that takes credentials: (step, flow ID, input, existing entry or None)."""
+    step, entry = request.param, None
+    if step in ("reauth_confirm", "reconfigure"):
+        entry = MockConfigEntry(domain=DOMAIN, data=dict(ENTRY_DATA), title="Controme (test)")
+        entry.add_to_hass(hass)
+        start = entry.start_reauth_flow if step == "reauth_confirm" else entry.start_reconfigure_flow
+        result = await start(hass)
+    else:
+        if step == "select_system":
+            scan.return_value = [dict(FOUND), {"url": "other.test", "title": "Controme at other.test"}]
+        result = await _start(hass, "manual" if step == "manual_entry" else "auto")
+    assert result["step_id"] == step
+    # Showing the form sends nothing
+    assert controme.posts == []
+    return step, result["flow_id"], {**KEPT[step], **NEW}, entry
+
+
+async def _submit(hass, form):
+    _step, flow_id, entered, _entry = form
+    result = await hass.config_entries.flow.async_configure(flow_id, dict(entered))
+    await hass.async_block_till_done()
+    return result
+
+
+def _assert_saved(result, form) -> None:
+    """The new credentials are stored, in a new or in the existing entry."""
+    step, _flow_id, _entered, entry = form
+    if entry is None:
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["data"] == {**ENTRY_DATA, **NEW}
+    else:
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == ("reauth_successful" if step == "reauth_confirm" else "reconfigure_successful")
+        assert entry.data == {**ENTRY_DATA, **NEW}
+
+
+def _assert_not_saved(hass, result, form, error: str) -> None:
+    """The form is shown again with everything but the password."""
+    step, _flow_id, _entered, entry = form
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == step
+    assert result["errors"] == {"base": error}
+    assert _suggested(result) == KEPT[step]
+    if entry is None:
+        assert hass.config_entries.async_entries(DOMAIN) == []
+    else:
+        assert entry.data == ENTRY_DATA
+
+
+CHECK = (CHECK_URL, {"offset": "0.00", "offset_name": "credential_check", **NEW})
+
+
+def _assert_menu(hass, result, form) -> None:
+    """The choice between correcting and continuing is shown, nothing is saved yet."""
+    _step, _flow_id, _entered, entry = form
+    assert result["type"] is FlowResultType.MENU
+    assert result["step_id"] == "credentials_refused"
+    assert result["menu_options"] == MENU
+    # The result goes to the browser
+    assert NEW["password"] not in str(result)
+    if entry is None:
+        assert hass.config_entries.async_entries(DOMAIN) == []
+    else:
+        assert entry.data == ENTRY_DATA
+
+
+async def _choose(hass, form, option: str):
+    result = await hass.config_entries.flow.async_configure(form[1], {"next_step_id": option})
+    await hass.async_block_till_done()
+    return result
+
+
+@pytest.mark.parametrize("text", ["", "<h1>Not Found</h1>"], ids=["empty", "with-text"])
+async def test_valid_credentials_are_saved(hass, controme, form, caplog, text):
+    caplog.set_level(logging.DEBUG)
+    controme.set_write(status=404, text=text)
+    _assert_saved(await _submit(hass, form), form)
+    assert controme.posts == [CHECK]
+    assert NOT_CHECKED not in caplog.text
+    assert NEW["password"] not in caplog.text
+
+
+@pytest.mark.parametrize("text", ["", "<h1>Forbidden</h1>"], ids=["empty", "with-text"])
+async def test_refused_credentials_can_be_corrected(hass, controme, form, caplog, text):
+    caplog.set_level(logging.DEBUG)
+    controme.set_write(status=403, text=text)
+    _assert_menu(hass, await _submit(hass, form), form)
+    # One request per submit
+    assert controme.posts == [CHECK]
+
+    # The form keeps everything but the password, showing it sends nothing
+    _assert_not_saved(hass, await _choose(hass, form, "correct_credentials"), form, "invalid_auth")
+    assert controme.posts == [CHECK]
+    _assert_menu(hass, await _submit(hass, form), form)
+    assert controme.posts == [CHECK, CHECK]
+
+    controme.set_write(status=404)
+    await _choose(hass, form, "correct_credentials")
+    _assert_saved(await _submit(hass, form), form)
+    assert controme.posts == [CHECK, CHECK, CHECK]
+    assert NEW["password"] not in caplog.text
+
+
+async def test_refused_credentials_can_be_saved_anyway(hass, controme, form, caplog):
+    """Continuing asks Controme nothing at all, neither a write nor a read."""
+    caplog.set_level(logging.DEBUG)
+    controme.set_write(status=403)
+    _assert_menu(hass, await _submit(hass, form), form)
+    # Loading the page again shows the menu again
+    _assert_menu(hass, await hass.config_entries.flow.async_configure(form[1]), form)
+    requests = controme.mock.call_count
+
+    _assert_saved(await _choose(hass, form, "continue_anyway"), form)
+    assert controme.mock.call_count == requests
+    assert controme.posts == [CHECK]
+    assert NEW["password"] not in caplog.text
+
+
+async def test_a_refused_check_starts_no_reauth(hass, controme, form):
+    """Only the menu appears: the flow that is open stays the only one."""
+    _step, flow_id, _entered, entry = form
+    controme.set_write(status=403)
+    with patch.object(ConfigEntry, "async_start_reauth") as start_reauth:
+        _assert_menu(hass, await _submit(hass, form), form)
+    start_reauth.assert_not_called()
+    assert [flow["flow_id"] for flow in hass.config_entries.flow.async_progress()] == [flow_id]
+    if entry is not None:
+        assert [flow["flow_id"] for flow in entry.async_get_active_flows(
+            hass, {config_entries.SOURCE_REAUTH, config_entries.SOURCE_RECONFIGURE}
+        )] == [flow_id]
+
+
+async def test_continue_after_the_system_was_set_up_elsewhere(hass, controme):
+    """Another flow was faster while the menu was shown: no second entry."""
+    controme.set_write(status=403)
+    result = await _start(hass, "manual")
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], dict(MANUAL))
+    assert result["type"] is FlowResultType.MENU
+    MockConfigEntry(domain=DOMAIN, data=dict(ENTRY_DATA)).add_to_hass(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "continue_anyway"}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+
+
+async def test_reconfigure_continue_after_the_system_was_set_up_elsewhere(hass, controme):
+    old = {**ENTRY_DATA, "api_url": "http://old.test"}
+    entry = MockConfigEntry(domain=DOMAIN, data=dict(old))
+    entry.add_to_hass(hass)
+    controme.set_write(status=403)
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"api_url": BASE, "user": USER, "password": PASSWORD}
+    )
+    assert result["type"] is FlowResultType.MENU
+    MockConfigEntry(domain=DOMAIN, data=dict(ENTRY_DATA)).add_to_hass(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "continue_anyway"}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert entry.data == old
+
+
+@pytest.mark.parametrize("answer", UNCLEAR, ids=UNCLEAR_IDS)
+async def test_credentials_that_cannot_be_checked_are_saved(hass, controme, form, caplog, answer):
+    caplog.set_level(logging.DEBUG)
+    controme.set_write(**answer)
+    _assert_saved(await _submit(hass, form), form)
+    assert controme.posts == [CHECK]
+    assert caplog.text.count(NOT_CHECKED) == 1
+    assert NEW["password"] not in caplog.text
+
+
+async def test_nothing_is_sent_if_the_room_of_the_check_exists(hass, controme, form, temps, caplog):
+    temps[0]["raeume"].append({"id": 99999, "name": "Attic"})
+    controme.set_write(status=403)
+    _assert_saved(await _submit(hass, form), form)
+    assert controme.posts == []
+    assert caplog.text.count(NOT_CHECKED) == 1
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [{"status": 500}, {"json": {"error": "no list"}}, {"text": "<html>"}, {"exc": TimeoutError()}],
+    ids=["http-500", "not-a-list", "not-json", "timeout"],
+)
+async def test_nothing_is_sent_if_the_read_fails(hass, controme, form, answer):
+    controme.set("temps", **answer)
+    _assert_not_saved(hass, await _submit(hass, form), form, "cannot_connect")
+    assert controme.posts == []

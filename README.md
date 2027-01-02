@@ -71,7 +71,7 @@ The animation shows the bundled dashboard panel with made-up rooms and values. I
 
 **Wrong credentials:** if Controme refuses a change because of the username or password, Home Assistant asks for them again ("Reauthentication required" under Settings -> Devices & Services).
 
-**Note on credentials:** During setup the integration only checks that the Controme system is reachable (the read API needs no login). Username and password are only checked when a target temperature is set. If they are wrong, setting a temperature fails with an authentication error.
+**Note on credentials:** The read API needs no login, so the integration checks the username and password with a request of its own when you submit the form (setup, "Reconfigure" and reauthentication, never in the background): a room offset of 0 for room 99999, which does not exist. Controme checks the credentials before the room, so no room is changed (tested on one system, a NOVA 27 with one house). If Controme refuses them (HTTP 403), you can correct them or continue anyway: reading works without valid credentials, changing temperatures does not. If the answer is neither 403 nor 404 (accepted), or a room 99999 exists (then nothing is sent), the setup goes on with a warning in the log, and wrong credentials only show up when a temperature is set. The check does not tell whether the user may change temperatures.
 
 ### Options
 Settings -> Devices & Services -> Controme -> Configure. Saving reloads the integration.
@@ -341,7 +341,8 @@ automation:
 
 - **"Failed to connect" during setup:** open `http://<address>/get/json/v1/1/temps/` in a browser on the same network. It must show JSON with your floors. If not, check the address, that the server is reachable from Home Assistant (same network or routing, no VLAN block) and the house ID (try `2` in the URL).
 - **The search finds nothing:** it only scans the network Home Assistant itself is in (a /24). Enter the address manually for other networks.
-- **Setting a temperature fails with an authentication error:** the username or password is wrong or the Controme user may not change temperatures. Home Assistant asks for the credentials again; they are only checked by Controme when something is written, so setup cannot detect this.
+- **Setting a temperature fails with an authentication error:** the username or password is wrong or the Controme user may not change temperatures. Home Assistant asks for the credentials again. This happens if they were changed in Controme after the setup, or if the setup could not check them (warning "The Controme credentials could not be checked" in the log, with the reason, e.g. "HTTP 500"), or if you continued with refused credentials.
+- **"Controme refused the username or password" during setup:** check both by logging in to the Controme web interface. Every HTTP 403 counts as refused. If the credentials are right and Home Assistant reaches Controme through a reverse proxy, check whether the proxy itself answers writes with 403. If you only want to read, choose "Continue anyway".
 - **All rooms are unavailable:** the server did not answer the last update. Check that it is running and reachable; the entities come back by themselves.
 - **Valve or output sensors are missing:** they exist only for rooms that have outputs in `/outs/`. They are added with the next update after Controme reports them.
 - **A room that was deleted in Controme is still there:** it stays as an unavailable device so that nothing is lost by a short glitch. Delete it on the device page (menu -> Delete); this is only offered for rooms Controme no longer reports.

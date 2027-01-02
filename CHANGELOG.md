@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### New Features
+- **Check of the username and password** (#55): setup, reauthentication and "Reconfigure" check the credentials when the form is submitted, with one write request for a room that does not exist, so no room is changed. If Controme refuses them, you can correct them or continue anyway: reading works without valid credentials, changing temperatures does not. If they cannot be checked, everything works as before, with a warning in the log.
+
 ## 2.9.0 (2026-12-21)
 
 ### New Features

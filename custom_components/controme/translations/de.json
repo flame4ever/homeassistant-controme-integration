@@ -14,7 +14,7 @@
             },
             "manual_entry": {
                 "title": "Controme Verbindung",
-                "description": "Geben Sie die Adresse und die Zugangsdaten Ihres Controme Systems ein. Die Zugangsdaten werden erst beim Setzen einer Temperatur geprüft.",
+                "description": "Geben Sie die Adresse und die Zugangsdaten Ihres Controme Systems ein. Die Zugangsdaten werden beim Absenden geprüft.",
                 "data": {
                     "api_url": "API URL",
                     "user": "Benutzername",
@@ -24,13 +24,13 @@
                 "data_description": {
                     "api_url": "Adresse des Controme-Systems, z. B. http://192.168.1.100 (http:// wird bei Bedarf ergänzt).",
                     "user": "Benutzername eines Controme-Benutzers, der Temperaturen ändern darf.",
-                    "password": "Passwort dieses Controme-Benutzers. Die Zugangsdaten werden erst beim Schreiben geprüft (z. B. beim Setzen einer Temperatur), nicht bei der Einrichtung.",
+                    "password": "Passwort dieses Controme-Benutzers.",
                     "haus_id": "Haus-ID des Controme-Systems (meistens 1)."
                 }
             },
             "credentials": {
                 "title": "Controme Zugangsdaten",
-                "description": "Gefunden: {system}. Geben Sie die Zugangsdaten Ihres Controme Systems ein. Die Zugangsdaten werden erst beim Setzen einer Temperatur geprüft.",
+                "description": "Gefunden: {system}. Geben Sie die Zugangsdaten Ihres Controme Systems ein. Die Zugangsdaten werden beim Absenden geprüft.",
                 "data": {
                     "user": "Benutzername",
                     "password": "Passwort",
@@ -38,13 +38,13 @@
                 },
                 "data_description": {
                     "user": "Benutzername eines Controme-Benutzers, der Temperaturen ändern darf.",
-                    "password": "Passwort dieses Controme-Benutzers. Die Zugangsdaten werden erst beim Schreiben geprüft (z. B. beim Setzen einer Temperatur), nicht bei der Einrichtung.",
+                    "password": "Passwort dieses Controme-Benutzers.",
                     "haus_id": "Haus-ID des Controme-Systems (meistens 1)."
                 }
             },
             "select_system": {
                 "title": "Controme System auswählen",
-                "description": "Es wurden {count} Controme Systeme gefunden. Wählen Sie eines aus und geben Sie die Zugangsdaten ein. Die Zugangsdaten werden erst beim Setzen einer Temperatur geprüft.",
+                "description": "Es wurden {count} Controme Systeme gefunden. Wählen Sie eines aus und geben Sie die Zugangsdaten ein. Die Zugangsdaten werden beim Absenden geprüft.",
                 "data": {
                     "api_url": "Controme System",
                     "user": "Benutzername",
@@ -54,13 +54,21 @@
                 "data_description": {
                     "api_url": "Im Netzwerk gefundenes Controme-System.",
                     "user": "Benutzername eines Controme-Benutzers, der Temperaturen ändern darf.",
-                    "password": "Passwort dieses Controme-Benutzers. Die Zugangsdaten werden erst beim Schreiben geprüft (z. B. beim Setzen einer Temperatur), nicht bei der Einrichtung.",
+                    "password": "Passwort dieses Controme-Benutzers.",
                     "haus_id": "Haus-ID des Controme-Systems (meistens 1)."
+                }
+            },
+            "credentials_refused": {
+                "title": "Zugangsdaten abgelehnt",
+                "description": "Controme hat Benutzername oder Passwort abgelehnt. Das Lesen funktioniert auch ohne gültige Zugangsdaten, das Ändern von Temperaturen nicht.",
+                "menu_options": {
+                    "correct_credentials": "Zugangsdaten korrigieren",
+                    "continue_anyway": "Trotzdem fortfahren"
                 }
             },
             "reauth_confirm": {
                 "title": "Controme Zugangsdaten",
-                "description": "Controme hat die letzte Änderung von {system} abgelehnt. Geben Sie Benutzername und Passwort erneut ein. Sie lassen sich hier nicht prüfen: Controme prüft sie erst beim Schreiben.",
+                "description": "Controme hat die letzte Änderung von {system} abgelehnt. Geben Sie Benutzername und Passwort erneut ein. Sie werden beim Absenden geprüft.",
                 "data": {
                     "user": "Benutzername",
                     "password": "Passwort"
@@ -72,7 +80,7 @@
             },
             "reconfigure": {
                 "title": "Controme Verbindung ändern",
-                "description": "Ändern Sie die Adresse oder die Zugangsdaten dieses Controme-Systems. Die Haus-ID lässt sich nicht ändern, weil sie Teil aller Entitäten ist; für ein anderes Haus entfernen Sie die Integration und richten sie neu ein.",
+                "description": "Ändern Sie die Adresse oder die Zugangsdaten dieses Controme-Systems. Die Haus-ID lässt sich nicht ändern, weil sie Teil aller Entitäten ist; für ein anderes Haus entfernen Sie die Integration und richten sie neu ein. Die Zugangsdaten werden beim Absenden geprüft.",
                 "data": {
                     "api_url": "API URL",
                     "user": "Benutzername",
@@ -81,12 +89,13 @@
                 "data_description": {
                     "api_url": "Adresse des Controme-Systems, z. B. http://192.168.1.100 (http:// wird bei Bedarf ergänzt).",
                     "user": "Benutzername eines Controme-Benutzers, der Temperaturen ändern darf.",
-                    "password": "Passwort dieses Controme-Benutzers. Es wird erst beim Schreiben geprüft."
+                    "password": "Passwort dieses Controme-Benutzers."
                 }
             }
         },
         "error": {
             "cannot_connect": "Verbindung fehlgeschlagen",
+            "invalid_auth": "Controme hat Benutzername oder Passwort abgelehnt.",
             "invalid_haus_id": "Die Haus-ID darf nur aus Ziffern bestehen (z. B. 1).",
             "no_systems_found": "Es wurde kein Controme System automatisch gefunden. Bitte geben Sie die Daten manuell ein."
         },

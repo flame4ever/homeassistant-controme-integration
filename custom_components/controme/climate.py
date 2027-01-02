@@ -439,7 +439,7 @@ class ContromeClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
         try:
             return await async_post(self.hass, self._base_url, endpoint, data, self._user, self._password)
         except ContromeAuthError:
-            # The credentials are only checked when writing: ask for new ones
+            # Changed in Controme or not checked during the setup: ask for new ones
             entry = self.hass.config_entries.async_get_entry(self._entry_id)
             if entry is not None:
                 entry.async_start_reauth(self.hass)

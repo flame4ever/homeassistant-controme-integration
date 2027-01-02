@@ -26,6 +26,14 @@ async def test_one_poll_reads_rooms_and_outputs(hass, loaded_entry, controme):
     assert room(coordinator.data, 10)["temperatur"] == 21.94
 
 
+async def test_setup_and_polling_write_nothing(hass, loaded_entry, controme):
+    """The credentials are only checked in the config flow."""
+    for _ in range(3):
+        await refresh(hass, loaded_entry)
+    assert controme.gets("temps") == 4
+    assert controme.posts == []
+
+
 @pytest.mark.parametrize(
     ("answer", "detail"),
     [

@@ -29,9 +29,11 @@ rules:
   test-before-configure:
     status: done
     comment: >-
-      The flow checks that the read API of the house answers. The credentials cannot be
-      checked: Controme only checks them when something is written, and there is no
-      write without an effect on a room. A refused write starts the reauthentication.
+      The flow checks that the read API of the house answers and then the credentials,
+      with one write for a room that does not exist: Controme checks the credentials
+      before the room (seen on one real system). Refused credentials can be corrected or
+      saved anyway, because reading works without them. Without a clear answer the flow
+      goes on, and a refused write starts the reauthentication.
   test-before-setup: done
   unique-config-entry: done
 
@@ -54,7 +56,7 @@ rules:
     status: done
     comment: >-
       A write that Controme refuses with 401 or 403 starts the flow. The new credentials
-      cannot be checked in the flow either (see test-before-configure).
+      are checked in the flow (see test-before-configure).
   test-coverage: done
 
   # Gold

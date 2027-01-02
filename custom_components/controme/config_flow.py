@@ -10,6 +10,7 @@ import aiohttp
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntry, ConfigFlowResult
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import format_mac
@@ -29,6 +30,7 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
+from .api import CredentialCheck, async_check_credentials
 from .const import (
     DOMAIN,
     CONF_API_URL,
@@ -139,6 +141,9 @@ class ContromeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Initialize the config flow."""
         self._discovered_systems = []
         self._scan_already_run = False
+        # The step and its input while the menu for refused credentials is shown
+        self._refused_step = ""
+        self._refused_input: dict[str, Any] = {}
 
     @staticmethod
     @callback
@@ -264,7 +269,7 @@ class ContromeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         system = self._discovered_systems[0]
         user_input[CONF_API_URL] = system["url"]
 
-        # Test the connection (the credentials themselves are not checked here)
+        # Test the connection and the credentials
         return await self._process_user_input(user_input, "credentials")
 
     async def async_step_manual_entry(self, user_input: Optional[dict[str, Any]] = None) -> ConfigFlowResult:
@@ -279,37 +284,82 @@ class ContromeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def _process_user_input(
         self, user_input: dict[str, Any], step_id: str
     ) -> ConfigFlowResult:
-        """Process the user input of the given step and show it again on errors."""
-        errors = {}
-
-        base_url = normalize_base_url(user_input[CONF_API_URL])
+        """Check the user input of the given step and show it again on errors."""
         haus_id = normalize_haus_id(user_input.get(CONF_HAUS_ID, DEFAULT_HAUS_ID))
         if haus_id is None:
             # Only digits are allowed, show the calling step again
             return self._show_step_form(step_id, {CONF_HAUS_ID: "invalid_haus_id"}, user_input)
+        base_url = normalize_base_url(user_input[CONF_API_URL])
+        self._abort_if_already_configured(base_url, haus_id)
 
-        # Prevent setting up the same house of a Controme system twice
+        error = await self._async_check_connection(base_url, haus_id, user_input)
+        if error == "invalid_auth":
+            return self._show_refused_menu(step_id, user_input)
+        if error is not None:
+            # Show the calling step again with the error
+            return self._show_step_form(step_id, {"base": error}, user_input)
+        return self._create_entry(user_input)
+
+    def _abort_if_already_configured(self, base_url: str, haus_id: str) -> None:
+        """Prevent setting up the same house of a Controme system twice."""
         self._async_abort_entries_match({CONF_API_URL: base_url, CONF_HAUS_ID: haus_id})
         # Entries of earlier versions may differ in case, a trailing slash or leading zeros
         if any(self._is_same_system(entry, base_url, haus_id) for entry in self._async_current_entries()):
-            return self.async_abort(reason="already_configured")
+            raise AbortFlow("already_configured")
 
-        # The read API does not require authentication, so this only verifies that the
-        # system is reachable. The credentials can only be checked by writing.
-        if await self._async_can_connect(base_url, haus_id):
-            return self.async_create_entry(
-                title=f"Controme ({user_input[CONF_API_URL]})",
-                data={
-                    CONF_API_URL: base_url,
-                    CONF_USER: user_input[CONF_USER],
-                    CONF_PASSWORD: user_input[CONF_PASSWORD],
-                    CONF_HAUS_ID: haus_id
-                }
-            )
-        errors["base"] = "cannot_connect"
+    def _create_entry(self, user_input: dict[str, Any]) -> ConfigFlowResult:
+        """Create the entry from checked input."""
+        return self.async_create_entry(
+            title=f"Controme ({user_input[CONF_API_URL]})",
+            data={
+                CONF_API_URL: normalize_base_url(user_input[CONF_API_URL]),
+                CONF_USER: user_input[CONF_USER],
+                CONF_PASSWORD: user_input[CONF_PASSWORD],
+                CONF_HAUS_ID: normalize_haus_id(user_input.get(CONF_HAUS_ID, DEFAULT_HAUS_ID)),
+            }
+        )
 
-        # Show the calling step again with the errors
-        return self._show_step_form(step_id, errors, user_input)
+    def _show_refused_menu(self, step_id: str, user_input: dict[str, Any]) -> ConfigFlowResult:
+        """Let the user correct refused credentials of the given step or go on with them."""
+        self._refused_step = step_id
+        self._refused_input = user_input
+        return self.async_show_menu(
+            step_id="credentials_refused",
+            menu_options=["correct_credentials", "continue_anyway"],
+        )
+
+    async def async_step_credentials_refused(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show the menu again, e.g. after the browser was reloaded."""
+        return self._show_refused_menu(self._refused_step, self._refused_input)
+
+    async def async_step_correct_credentials(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show the form again, filled with everything but the password."""
+        errors = {"base": "invalid_auth"}
+        if self._refused_step == "reauth_confirm":
+            return self._show_reauth_form(errors, self._refused_input)
+        if self._refused_step == "reconfigure":
+            return self._show_reconfigure_form(errors, self._refused_input)
+        return self._show_step_form(self._refused_step, errors, self._refused_input)
+
+    async def async_step_continue_anyway(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Save the refused credentials without asking Controme again: reading works without them."""
+        refused = self._refused_input
+        if self._refused_step == "reauth_confirm":
+            return self._save_reauth(refused)
+        if self._refused_step == "reconfigure":
+            return self._save_reconfigure(refused)
+        # Another flow may have set up this system while the menu was shown
+        self._abort_if_already_configured(
+            normalize_base_url(refused[CONF_API_URL]),
+            normalize_haus_id(refused.get(CONF_HAUS_ID, DEFAULT_HAUS_ID)),
+        )
+        return self._create_entry(refused)
 
     @staticmethod
     def _is_same_system(entry: ConfigEntry, base_url: str, haus_id: str) -> bool:
@@ -320,18 +370,36 @@ class ContromeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             and (normalize_haus_id(stored_haus_id) or stored_haus_id) == haus_id
         )
 
-    async def _async_can_connect(self, base_url: str, haus_id: str) -> bool:
-        """Return True if the read API of this house answers with a list of floors."""
+    async def _async_check_connection(
+        self, base_url: str, haus_id: str, user_input: dict[str, Any]
+    ) -> str | None:
+        """Return the error of the input (invalid_auth: refused credentials), or None to save it.
+
+        The read API needs no login, so the credentials are checked with a request of their
+        own. If that gives no clear answer the input is saved: a write that Controme refuses
+        later starts the reauthentication.
+        """
+        floors = await self._async_read_floors(base_url, haus_id)
+        if floors is None:
+            return "cannot_connect"
+        result = await async_check_credentials(
+            self.hass, base_url, haus_id, user_input[CONF_USER], user_input[CONF_PASSWORD], floors
+        )
+        return "invalid_auth" if result is CredentialCheck.INVALID else None
+
+    async def _async_read_floors(self, base_url: str, haus_id: str) -> list[Any] | None:
+        """Return the floors the read API of this house answers with, or None on errors."""
         session = async_get_clientsession(self.hass)
         url = f"{base_url}/get/json/v1/{haus_id}/temps/"
         try:
             async with session.get(url, timeout=REQUEST_TIMEOUT) as response:
                 if response.status != 200:
-                    return False
-                return isinstance(await response.json(content_type=None), list)
+                    return None
+                floors = await response.json(content_type=None)
+                return floors if isinstance(floors, list) else None
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             _LOGGER.error("Error testing connection: %s", err)
-            return False
+            return None
 
     async def async_step_dhcp(self, discovery_info: DhcpServiceInfo) -> ConfigFlowResult:
         """Handle a Controme mini server that Home Assistant saw in the network.
@@ -393,62 +461,99 @@ class ContromeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(self, user_input: Optional[dict[str, Any]] = None) -> ConfigFlowResult:
-        """Store new credentials, they can only be checked with the next write."""
+        """Store new credentials after checking them."""
+        if user_input is None:
+            return self._show_reauth_form()
         entry = self._get_reauth_entry()
-        errors = {}
-        if user_input is not None:
-            if await self._async_can_connect(entry.data[CONF_API_URL], entry.data[CONF_HAUS_ID]):
-                return self.async_update_reload_and_abort(
-                    entry,
-                    data_updates={
-                        CONF_USER: user_input[CONF_USER],
-                        CONF_PASSWORD: user_input[CONF_PASSWORD],
-                    },
-                )
-            errors["base"] = "cannot_connect"
+        error = await self._async_check_connection(
+            entry.data[CONF_API_URL], entry.data[CONF_HAUS_ID], user_input
+        )
+        if error == "invalid_auth":
+            return self._show_refused_menu("reauth_confirm", user_input)
+        if error is not None:
+            return self._show_reauth_form({"base": error}, user_input)
+        return self._save_reauth(user_input)
+
+    def _show_reauth_form(
+        self, errors: dict[str, str] | None = None, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show the form for new credentials, filled with the user name."""
+        entry = self._get_reauth_entry()
         return self.async_show_form(
             step_id="reauth_confirm",
             data_schema=self.add_suggested_values_to_schema(
                 STEP_REAUTH_DATA_SCHEMA, {CONF_USER: (user_input or entry.data).get(CONF_USER)}
             ),
             description_placeholders={"system": entry.title},
-            errors=errors,
+            errors=errors or {},
+        )
+
+    def _save_reauth(self, user_input: dict[str, Any]) -> ConfigFlowResult:
+        """Store the new credentials in the entry."""
+        return self.async_update_reload_and_abort(
+            self._get_reauth_entry(),
+            data_updates={
+                CONF_USER: user_input[CONF_USER],
+                CONF_PASSWORD: user_input[CONF_PASSWORD],
+            },
         )
 
     async def async_step_reconfigure(self, user_input: Optional[dict[str, Any]] = None) -> ConfigFlowResult:
         """Change the address or the credentials of an existing entry."""
-        entry = self._get_reconfigure_entry()
-        errors = {}
-        if user_input is not None:
-            base_url = normalize_base_url(user_input[CONF_API_URL])
-            haus_id = entry.data[CONF_HAUS_ID]
-            same_house = normalize_haus_id(haus_id) or haus_id
-            if any(
-                other.entry_id != entry.entry_id and self._is_same_system(other, base_url, same_house)
-                for other in self._async_current_entries()
-            ):
-                return self.async_abort(reason="already_configured")
-            if await self._async_can_connect(base_url, haus_id):
-                moved = urlsplit(base_url).hostname != urlsplit(entry.data[CONF_API_URL]).hostname
-                return self.async_update_reload_and_abort(
-                    entry,
-                    # Another host may be another server: its hardware address is learned again
-                    unique_id=None if moved else entry.unique_id,
-                    data_updates={
-                        CONF_API_URL: base_url,
-                        CONF_USER: user_input[CONF_USER],
-                        CONF_PASSWORD: user_input[CONF_PASSWORD],
-                    },
-                )
-            errors["base"] = "cannot_connect"
-        suggested = user_input or entry.data
+        if user_input is None:
+            return self._show_reconfigure_form()
+        base_url = normalize_base_url(user_input[CONF_API_URL])
+        self._abort_if_other_entry_matches(base_url)
+        error = await self._async_check_connection(
+            base_url, self._get_reconfigure_entry().data[CONF_HAUS_ID], user_input
+        )
+        if error == "invalid_auth":
+            return self._show_refused_menu("reconfigure", user_input)
+        if error is not None:
+            return self._show_reconfigure_form({"base": error}, user_input)
+        return self._save_reconfigure(user_input)
+
+    def _show_reconfigure_form(
+        self, errors: dict[str, str] | None = None, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show the form for the connection, filled with everything but the password."""
+        suggested = user_input or self._get_reconfigure_entry().data
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=self.add_suggested_values_to_schema(
                 STEP_RECONFIGURE_DATA_SCHEMA,
                 {CONF_API_URL: suggested.get(CONF_API_URL), CONF_USER: suggested.get(CONF_USER)},
             ),
-            errors=errors,
+            errors=errors or {},
+        )
+
+    def _abort_if_other_entry_matches(self, base_url: str) -> None:
+        """Abort if another entry is the house of the reconfigured entry at this address."""
+        entry = self._get_reconfigure_entry()
+        haus_id = entry.data[CONF_HAUS_ID]
+        same_house = normalize_haus_id(haus_id) or haus_id
+        if any(
+            other.entry_id != entry.entry_id and self._is_same_system(other, base_url, same_house)
+            for other in self._async_current_entries()
+        ):
+            raise AbortFlow("already_configured")
+
+    def _save_reconfigure(self, user_input: dict[str, Any]) -> ConfigFlowResult:
+        """Store the new connection in the entry."""
+        entry = self._get_reconfigure_entry()
+        base_url = normalize_base_url(user_input[CONF_API_URL])
+        # Another flow may have set up this system while the menu was shown
+        self._abort_if_other_entry_matches(base_url)
+        moved = urlsplit(base_url).hostname != urlsplit(entry.data[CONF_API_URL]).hostname
+        return self.async_update_reload_and_abort(
+            entry,
+            # Another host may be another server: its hardware address is learned again
+            unique_id=None if moved else entry.unique_id,
+            data_updates={
+                CONF_API_URL: base_url,
+                CONF_USER: user_input[CONF_USER],
+                CONF_PASSWORD: user_input[CONF_PASSWORD],
+            },
         )
 
     async def async_step_select_system(self, user_input: Optional[dict[str, Any]] = None) -> ConfigFlowResult:
