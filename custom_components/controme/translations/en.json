@@ -111,7 +111,8 @@
                     "panel_sidebar": "Show Controme in the sidebar",
                     "set_temperature_mode": "Setting the temperature on the thermostat",
                     "temporary_duration": "Duration of the temporary target",
-                    "relay_outputs": "Relay outputs (on/off)"
+                    "relay_outputs": "Relay outputs (on/off)",
+                    "return_sensors": "Additional return sensors"
                 },
                 "data_description": {
                     "stale_threshold": "Minutes without a transmission after which a sensor counts as stale (minimum 5, maximum 1440, default 15).",
@@ -121,7 +122,8 @@
                     "panel_sidebar": "Switched off, the dashboard panel has no entry in the sidebar of Home Assistant and stays reachable at /controme-dashboard, for example from a link in your own dashboard. With several Controme systems the entry is shown as long as one of them has this switched on.",
                     "set_temperature_mode": "What climate.set_temperature (thermostat card, automations, voice assistants) sets. Permanent changes the target of the active Controme temperature scene, as before. Temporary sets a temporary target that Controme ends by itself, so the scenes and heating programs of Controme stay as they are; controme.reset_temporary_temperature ends it early, controme.set_permanent_temperature still sets the permanent target. The weekly schedule of the panel always sets the permanent target.",
                     "temporary_duration": "Minutes a temperature set on the thermostat lasts (1-1440), only used with \"Temporary\". Left empty, Controme uses its own default duration; the panel can then not show when the value ends.",
-                    "relay_outputs": "Switch this on if your system switches the valves with relays (Controme Smart with a relay gateway). Controme then reports the outputs as 0 and 1; with this option the valve position and the outputs show 0 % and 100 %. Leave it off for systems that report the valve position in percent."
+                    "relay_outputs": "Switch this on if your system switches the valves with relays (Controme Smart with a relay gateway). Controme then reports the outputs as 0 and 1; with this option the valve position and the outputs show 0 % and 100 %. Leave it off for systems that report the valve position in percent.",
+                    "return_sensors": "Sensors that measure a return flow although Controme describes them differently. Return sensors that are recognized by their description, room temperature sensors and humidity sensors are not offered. A selected sensor gets a return temperature entity in °C, so do not select sensors that measure something else. If it had an entity as further sensor before, that one becomes unavailable and keeps its history; it is used again when the sensor is deselected."
                 }
             }
         }

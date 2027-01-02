@@ -42,6 +42,7 @@ from .const import (
     CONF_PANEL_SIDEBAR,
     CONF_PANEL_WRITE_ENTITIES,
     CONF_RELAY_OUTPUTS,
+    CONF_RETURN_SENSORS,
     CONF_SET_TEMPERATURE_MODE,
     CONF_TEMPORARY_DURATION,
     SET_TEMPERATURE_PERMANENT,
@@ -52,7 +53,7 @@ from .const import (
     MAX_STALE_THRESHOLD,
 )
 from .entity import stale_threshold_minutes
-from .helpers import scan_network, test_controme_host
+from .helpers import return_sensor_choices, scan_network, test_controme_host
 
 _LOGGER = logging.getLogger(__name__)
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=10)
@@ -462,7 +463,7 @@ class ContromeOptionsFlow(config_entries.OptionsFlowWithReload):
     """Handle the Controme options, saving reloads.
 
     Stale sensor threshold, panel allowlist, hidden rooms and floors, the sidebar entry,
-    what climate.set_temperature sets and relay outputs.
+    what climate.set_temperature sets, relay outputs and return sensors.
     """
 
     async def async_step_init(self, user_input: Optional[dict[str, Any]] = None) -> ConfigFlowResult:
@@ -514,6 +515,16 @@ class ContromeOptionsFlow(config_entries.OptionsFlowWithReload):
                 data[CONF_PANEL_HIDDEN_FLOORS] = hidden_floors
             if user_input.get(CONF_PANEL_SIDEBAR) is False:
                 data[CONF_PANEL_SIDEBAR] = False
+            return_sensors = list(self.config_entry.options.get(CONF_RETURN_SENSORS) or [])
+            # Without the field (no data of Controme) the stored choice stays
+            if CONF_RETURN_SENSORS in user_input:
+                # So do stored sensors that are not offered, e.g. now recognized by their description
+                offered_sensors = {name for name, _label in self._return_sensors()}
+                return_sensors = user_input[CONF_RETURN_SENSORS] + [
+                    name for name in return_sensors if name not in offered_sensors
+                ]
+            if return_sensors:
+                data[CONF_RETURN_SENSORS] = return_sensors
             return self.async_create_entry(data=data)
 
         # self.config_entry is provided by OptionsFlow, entries without the option use the default
@@ -540,6 +551,20 @@ class ContromeOptionsFlow(config_entries.OptionsFlowWithReload):
                 )
             )
         } if floors else {}
+        return_sensors = self._return_sensors()
+        selected_returns = self.config_entry.options.get(CONF_RETURN_SENSORS) or []
+        return_field = {
+            vol.Optional(
+                CONF_RETURN_SENSORS,
+                default=[name for name, _label in return_sensors if name in selected_returns],
+            ): SelectSelector(
+                SelectSelectorConfig(
+                    options=[SelectOptionDict(value=name, label=label) for name, label in return_sensors],
+                    multiple=True,
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            )
+        } if return_sensors else {}
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema({
@@ -615,6 +640,7 @@ class ContromeOptionsFlow(config_entries.OptionsFlowWithReload):
                     CONF_RELAY_OUTPUTS,
                     default=bool(self.config_entry.options.get(CONF_RELAY_OUTPUTS)),
                 ): BooleanSelector(),
+                **return_field,
             }),
         )
 
@@ -629,6 +655,13 @@ class ContromeOptionsFlow(config_entries.OptionsFlowWithReload):
             floor_id = str(floor["id"])
             floors.append((floor_id, name if isinstance(name, str) and name else floor_id))
         return floors
+
+    def _return_sensors(self) -> list[tuple[str, str]]:
+        """Return (name, label) of the sensors to choose return sensors from, none without data."""
+        data = getattr(getattr(self.config_entry, "runtime_data", None), "data", None)
+        if not data:
+            return []
+        return return_sensor_choices(data, self.config_entry.options.get(CONF_RETURN_SENSORS) or [])
 
     def _climate_entries(self, include_disabled: bool = False) -> list[er.RegistryEntry]:
         """Return the enabled climate entities of this config entry, on request also the disabled."""

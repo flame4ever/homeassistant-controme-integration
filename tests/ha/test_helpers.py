@@ -111,7 +111,7 @@ def test_outputs():
 @pytest.mark.parametrize(
     ("description", "expected"),
     [("Rücklauf Bad", True), ("RÜCKLAUF", True), ("Galerie RL", True), ("RL Küche", True),
-     ("Return Kitchen", True), ("return", True), ("Girl", False), ("rl", False), ("Returned", False),
+     ("Return Kitchen", True), ("return", True), ("Girl", False), ("rl", True), ("Returned", False),
      ("Vorlauf", False), ("", False), (None, False),
      # Written without umlauts, and the name of the sensor kind newer firmware uses
      ("Ruecklauf Bad", True), ("Hülsenfühler Büro", True), ("HÜLSENFÜHLER", True),
@@ -120,7 +120,14 @@ def test_outputs():
      # Earlier versions created these as further room sensors, they keep their entity
      ("Hülsenfühler Temperatur Büro", False), ("Hülsenfühler Feuchte", False),
      # The return flow wins as before
-     ("Hülsenfühler Rücklauf Temp", True)],
+     ("Hülsenfühler Rücklauf Temp", True),
+     # "rl" as a separate word in any case, and the plural
+     ("bathroom_rl", True), ("RL_Bad", True), ("bad-rl", True), ("Bad rl 1", True), ("Bad_Rl_1", True),
+     ("Rückläufe Bad", True), ("RUECKLAEUFE", True), ("Ru\u0308ckla\u0308ufe", True),
+     ("Karl", False), ("Perle", False), ("Karl-Heinz", False), ("girl_1", False), ("rl1", False),
+     # These stay further room sensors too, "RL" in capitals is recognized as before
+     ("bad_rl_temp", False), ("Rückläufe Temperatur", False), ("rl_feuchte", False),
+     ("Vorlauf_rl", False), ("Temp RL", True)],
 )
 def test_is_return_sensor(description, expected):
     assert helpers.is_return_sensor(description) is expected
@@ -169,6 +176,31 @@ def test_any_output_active(ausgang, expected):
 )
 def test_classify_room_sensor(sensor, expected):
     assert helpers.classify_room_sensor(sensor) == expected
+
+
+@pytest.mark.parametrize(
+    ("sensor", "expected"),
+    [
+        ({"name": "a", "beschreibung": "Estrich"}, True),
+        ({"name": "a", "beschreibung": None}, True),
+        ({"name": "a", "beschreibung": {"b": 1}}, True),
+        ({"name": "b", "beschreibung": "Estrich"}, False),
+        ({"name": "b", "beschreibung": "Rücklauf Bad"}, True),
+        ({"name": "a", "beschreibung": "Estrich", "raumtemperatursensor": True}, False),
+        ({"name": {"a": 1}, "beschreibung": "Estrich"}, False),
+        ({}, False),
+    ],
+)
+def test_is_return_flow(sensor, expected):
+    assert helpers.is_return_flow(sensor, ["a"]) is expected
+
+
+def test_return_sensor_choices_skip_malformed_data():
+    data = ["no floor", {"id": 1, "etagenname": "EG", "raeume": ["no room", {"id": 2, "name": "Bad", "sensoren": 5}, {
+        "id": 3, "sensoren": [{"name": "a", "beschreibung": "Estrich"}, {"name": "a", "beschreibung": "Twice"}]}]},
+        {"id": 4, "raeume": None}]
+    assert helpers.return_sensor_choices(data, ["gone"]) == [("a", "EG / 3: Estrich (a)"), ("gone", "gone")]
+    assert helpers.return_sensor_choices(None, []) == []
 
 
 # --- hub info -------------------------------------------------------------------------

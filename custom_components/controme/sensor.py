@@ -26,7 +26,7 @@ from .helpers import (
     classify_room_sensor,
     control_deviation,
     find_room,
-    is_return_sensor,
+    is_return_flow,
     iter_rooms,
     normalize_outputs,
     parse_transmission,
@@ -39,6 +39,7 @@ from .const import (
     DOMAIN,
     CONF_HAUS_ID,
     CONF_RELAY_OUTPUTS,
+    CONF_RETURN_SENSORS,
     ENTITY_ID_MAP,
     VALUE_MAP,
     SENSOR_TYPE_OPERATION_MODE,
@@ -184,6 +185,7 @@ def _build_room_sensors(coordinator, entry: ContromeConfigEntry) -> list:
     sensors = []
     data = coordinator.data
     house_id = entry.data[CONF_HAUS_ID]
+    selected_returns = entry.options.get(CONF_RETURN_SENSORS) or []
 
     # Process all floors and rooms
     for floor_id, room_id, room in iter_rooms(data):
@@ -246,7 +248,7 @@ def _build_room_sensors(coordinator, entry: ContromeConfigEntry) -> list:
             # A malformed sensor list must not stop the setup of all sensors
             if not isinstance(sensor, dict):
                 continue
-            if is_return_sensor(sensor.get("beschreibung")):
+            if is_return_flow(sensor, selected_returns):
                 _LOGGER.debug("Adding return sensor %s for room %s", 
                             sensor.get("name"), room_name)
                 sensors.append(
@@ -265,7 +267,7 @@ def _build_room_sensors(coordinator, entry: ContromeConfigEntry) -> list:
         for sensor in room.get("sensoren") or []:
             if not isinstance(sensor, dict) or sensor.get("raumtemperatursensor") is True:
                 continue
-            if is_return_sensor(sensor.get("beschreibung")):
+            if is_return_flow(sensor, selected_returns):
                 continue
             name = sensor.get("name")
             if classify_room_sensor(sensor) is None or name in seen_names:
@@ -387,7 +389,9 @@ class ContromeSensor(CoordinatorEntity, SensorEntity):
                  if isinstance(sensor, dict) and sensor.get("name") == sensor_name),
                 None,
             )
-            self._attr_translation_placeholders = {"sensor": description or sensor_name}
+            self._attr_translation_placeholders = {
+                "sensor": description if isinstance(description, str) and description else sensor_name
+            }
         elif sensor_type.startswith(SENSOR_TYPE_ROOM_SENSOR_PREFIX):
             sensor = self._find_sensor(room_data) or {}
             self._attr_translation_placeholders = {

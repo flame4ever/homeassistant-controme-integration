@@ -171,6 +171,7 @@ async def test_return_sensor(hass, loaded_entry, temps):
     ("description", "is_return"),
     [("Rücklauf Bad", True), ("Galerie RL", True), ("Return kitchen", True), ("rücklauf", True),
      ("Hülsenfühler Room 11", True), ("Hülsenfühler Vorlauf", False),
+     ("bathroom_rl", True), ("Rückläufe Bad", True), ("bad_rl_temp", False), ("Karl", False),
      ("Vorlauf", False), ("Girl", False), ("Returning", False), (None, False)],
 )
 async def test_return_sensor_by_description(hass, entry, controme, temps, description, is_return):
@@ -425,3 +426,71 @@ async def test_relay_outputs_option(hass, entry, controme, options, valve, on, o
     controme.set("outs", json=outs({(1, 10): {" 12": 40, "13": 0}}))
     await refresh(hass, entry)
     assert _state(hass, VALVE) == "20.0"
+
+
+# --- return sensors chosen in the options ---------------------------------------------
+
+SENSOR_5 = "28_00_00_00_00_00_00_05"
+
+
+def _registered(hass, entry) -> dict:
+    return {
+        item.unique_id: item.entity_id
+        for item in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+    }
+
+
+async def test_chosen_return_sensor_only_adds_its_entity(hass, loaded_entry):
+    """The unique ID is built like that of a recognized one, all others stay the same."""
+    before = _registered(hass, loaded_entry)
+    # SENSOR_2 is recognized by its description already, choosing it changes nothing
+    hass.config_entries.async_update_entry(loaded_entry, options={"return_sensors": [SENSOR_5, SENSOR_2]})
+    await hass.config_entries.async_reload(loaded_entry.entry_id)
+    await hass.async_block_till_done()
+    assert _registered(hass, loaded_entry) == {
+        **before, f"1_1_11_return_{SENSOR_5}": "sensor.controme_room_11_return"}
+    state = hass.states.get("sensor.controme_room_11_return")
+    assert state.state == "34.31"
+    assert "Sensor 5 Room 11" in state.name
+    assert state.attributes["device_class"] == "temperature"
+
+
+async def test_further_sensor_chosen_as_return_sensor_and_back(hass, entry, controme, temps):
+    """There is only one active entity; the other one stays registered with its history."""
+    room(temps, 11)["sensoren"][1]["beschreibung"] = "Temperatur Boden"
+    further = f"sensor.controme_room_11_sensor_{SENSOR_5}"
+    chosen = "sensor.controme_room_11_return"
+    await setup_entry(hass, entry)
+    assert _state(hass, further) == "34.31"
+    assert hass.states.get(chosen) is None
+
+    for options, active, inactive in (
+        ({"return_sensors": [SENSOR_5]}, chosen, further), ({}, further, chosen),
+    ):
+        hass.config_entries.async_update_entry(entry, options=options)
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert _state(hass, active) == "34.31"
+        assert _state(hass, inactive) == "unavailable"
+        registered = _registered(hass, entry)
+        assert registered[f"1_1_11_sensor_{SENSOR_5}"] == further
+        assert registered[f"1_1_11_return_{SENSOR_5}"] == chosen
+
+
+async def test_room_temperature_sensor_is_never_a_chosen_return_sensor(hass, entry, controme):
+    hass.config_entries.async_update_entry(entry, options={"return_sensors": ["28_00_00_00_00_00_00_04"]})
+    await setup_entry(hass, entry)
+    assert hass.states.get("sensor.controme_room_11_return") is None
+
+
+@pytest.mark.parametrize("value", [None, {"a": 1}, "kein Sensor vorhanden"])
+async def test_chosen_return_sensor_without_a_usable_value(hass, entry, controme, temps, value):
+    """Malformed sensors do not stop the setup of the others."""
+    sensors = room(temps, 11)["sensoren"]
+    sensors[1]["wert"] = value
+    sensors += [None, "text", {"beschreibung": {"a": 1}}, {"name": {"a": 1}, "beschreibung": 5}]
+    hass.config_entries.async_update_entry(entry, options={"return_sensors": [SENSOR_5]})
+    await setup_entry(hass, entry)
+    assert _state(hass, "sensor.controme_room_11_return") == "unavailable"
+    assert _state(hass, "sensor.controme_room_11_temperature") == "21.62"
+    assert _state(hass, "sensor.controme_kuche_flur_return") == "32.69"
